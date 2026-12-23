@@ -2,20 +2,60 @@ package jp.intercommonitor.camera
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
+import android.util.Log
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 object UpdateChecker {
     private const val API = "https://api.github.com/repos/suwanohiro/IntercomMonitor/releases/latest"
     private const val MAX_APK = 100L * 1024 * 1024
+    private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile var checking = false
+        private set
+    @Volatile var status = "更新は未確認です"
+        private set
 
     fun pendingFile(context: Context): File = File(context.filesDir, "updates/intercom-camera.apk")
 
-    fun check(context: Context) {
+    @Synchronized
+    fun requestCheck(context: Context) {
+        if (checking) return
+        checking = true
+        status = "更新を確認・ダウンロード中"
+        val appContext = context.applicationContext
+        executor.execute {
+            try {
+                status = if (check(appContext)) {
+                    "新しいAPKをダウンロードしました。「更新を適用」を押してください"
+                } else {
+                    "Androidアプリは最新です"
+                }
+            } catch (e: IOException) {
+                reportFailure(e)
+            } catch (e: JSONException) {
+                reportFailure(e)
+            } catch (e: PackageManager.NameNotFoundException) {
+                reportFailure(e)
+            } catch (e: SecurityException) {
+                reportFailure(e)
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    private fun reportFailure(error: Exception) {
+        Log.e("IntercomCamera", "更新確認に失敗", error)
+        status = "更新に失敗: ${error.message ?: error.javaClass.simpleName}"
+    }
+
+    private fun check(context: Context): Boolean {
         val metadata = request(API).use { it.bufferedReader().readText() }
         val assets = JSONObject(metadata).getJSONArray("assets")
         val asset = (0 until assets.length()).map { assets.getJSONObject(it) }
@@ -52,7 +92,7 @@ object UpdateChecker {
             if (candidate.longVersionCode <= current.longVersionCode) {
                 val old = pendingFile(context)
                 if (old.exists() && !old.delete()) throw IOException("適用済みAPKを削除できません")
-                return
+                return false
             }
             val currentSigners = current.signingInfo?.apkContentsSigners?.toSet()
             val candidateSigners = candidate.signingInfo?.apkContentsSigners?.toSet()
@@ -60,6 +100,7 @@ object UpdateChecker {
                 throw IOException("APKの署名が現在のアプリと一致しません")
             }
             if (!tmp.renameTo(pendingFile(context))) throw IOException("APKを保存できません")
+            return true
         } finally {
             if (tmp.exists() && !tmp.delete()) android.util.Log.w("IntercomCamera", "一時APKを削除できません")
         }

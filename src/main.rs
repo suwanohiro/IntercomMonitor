@@ -31,7 +31,11 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, network: Network) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        network: Network,
+        startup_error: Option<String>,
+    ) -> Self {
         let mut fonts = egui::FontDefinitions::default();
         for path in [
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -52,9 +56,14 @@ impl App {
             }
         }
         cc.egui_ctx.set_fonts(fonts);
-        let (config, error) = match Config::load() {
+        let (config, config_error) = match Config::load() {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error)),
+        };
+        let error = match (startup_error, config_error) {
+            (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+            (Some(error), None) | (None, Some(error)) => Some(error),
+            (None, None) => None,
         };
         let (save, rx) = mpsc::channel::<Config>();
         let (err_tx, save_errors) = mpsc::channel();
@@ -101,6 +110,7 @@ impl App {
             return;
         }
         self.checking = true;
+        self.update_notice = Some("更新を確認・ダウンロード中".into());
         let tx = self.update_tx.clone();
         thread::spawn(move || {
             if let Err(e) = tx.send(update::check()) {
@@ -206,25 +216,19 @@ impl eframe::App for App {
             self.checking = false;
             match result {
                 #[cfg(unix)]
-                Ok(update::Update::Binary(path)) => {
-                    if let Err(e) = update::apply(path) {
-                        self.error = Some(e);
+                Ok(update::Update::Binary(download)) => {
+                    if let Err(e) = update::apply(download) {
+                        self.update_notice = Some(e);
                     }
                 }
                 #[cfg(not(unix))]
                 Ok(update::Update::Binary(_)) => {
                     self.error = Some("このOSは自動更新に対応していません".into())
                 }
-                Ok(update::Update::PackageAvailable(version)) => {
-                    self.update_notice = Some(format!(
-                        "{version} が公開されています。新しい .deb をインストールしてください"
-                    ))
-                }
                 Ok(update::Update::Current) => {
-                    self.update_notice = None;
-                    self.status = "ソフトウェアは最新です".into();
+                    self.update_notice = Some("Linuxソフトウェアは最新です".into());
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => self.update_notice = Some(format!("更新に失敗: {e}")),
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
@@ -274,9 +278,13 @@ impl eframe::App for App {
             .default_width(220.0)
             .show(ctx, |ui| {
                 ui.heading("設定");
+                ui.label(format!("Linux バージョン {}", update::version_label()));
                 #[cfg(unix)]
                 if ui
-                    .add_enabled(!self.checking, egui::Button::new("更新確認"))
+                    .add_enabled(
+                        !self.checking,
+                        egui::Button::new("更新を確認・ダウンロード"),
+                    )
                     .clicked()
                 {
                     self.check_update();
@@ -341,6 +349,18 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(unix)]
+    let startup_error = update::launch_cached_if_newer().err();
+    #[cfg(not(unix))]
+    let startup_error: Option<String> = None;
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        if let Some(error) = startup_error {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("{}", update::version_label());
+        return Ok(());
+    }
     let network = match net::start() {
         Ok(network) => network,
         Err(e) => {
@@ -355,6 +375,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Intercom Monitor",
         options,
-        Box::new(|cc| Box::new(App::new(cc, network))),
+        Box::new(|cc| Box::new(App::new(cc, network, startup_error))),
     )
 }

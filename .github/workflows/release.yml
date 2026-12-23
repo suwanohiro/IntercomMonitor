@@ -56,6 +56,8 @@ jobs:
           set -eu
           cargo test --locked
           cargo build --locked --release
+          cp target/release/intercom-monitor intercom-monitor-deb-linux
+          INTERCOM_TEST_BINARY="$PWD/intercom-monitor-deb-linux" cargo test --locked stages_download_and_preserves_existing_on_failure
           package="$RUNNER_TEMP/intercom-package"
           install -d "$package/DEBIAN"
           install -Dm755 target/release/intercom-monitor "$package/usr/bin/intercom-monitor"
@@ -82,6 +84,14 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=2 install -y "./$package"
           test -x /usr/bin/intercom-monitor
           test -f /usr/share/applications/intercom-monitor.desktop
+          data="$RUNNER_TEMP/intercom-update-data"
+          test "$(XDG_DATA_HOME="$data" /usr/bin/intercom-monitor --version)" = "$INTERCOM_VERSION"
+          INTERCOM_PACKAGE=deb INTERCOM_VERSION=65.535 cargo build --locked --release
+          install -Dm755 target/release/intercom-monitor "$data/intercom-monitor/intercom-monitor"
+          test "$(XDG_DATA_HOME="$data" /usr/bin/intercom-monitor --version)" = "65.535"
+          INTERCOM_PACKAGE=deb INTERCOM_VERSION=1.0 cargo build --locked --release
+          install -m755 target/release/intercom-monitor "$data/intercom-monitor/intercom-monitor"
+          test "$(XDG_DATA_HOME="$data" /usr/bin/intercom-monitor --version)" = "$INTERCOM_VERSION"
           xvfb-run -a sh -c '
             set -eu
             intercom-monitor &
@@ -101,6 +111,7 @@ jobs:
           name: linux-${{ needs.version.outputs.number }}
           path: |
             intercom-monitor-linux
+            intercom-monitor-deb-linux
             intercom-monitor_${{ needs.version.outputs.number }}_amd64.deb
           if-no-files-found: error
       - name: Upload Linux release assets
@@ -109,7 +120,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "$TAG" intercom-monitor-linux "intercom-monitor_${INTERCOM_VERSION}_amd64.deb" --clobber
+          gh release upload "$TAG" intercom-monitor-linux intercom-monitor-deb-linux "intercom-monitor_${INTERCOM_VERSION}_amd64.deb" --clobber
 
   android:
     needs: version
@@ -148,6 +159,13 @@ jobs:
           INTERCOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           INTERCOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - name: Upload Android build artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ needs.version.outputs.number }}
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
       - name: Upload Android APK
         if: github.event_name == 'release'
         env:

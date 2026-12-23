@@ -41,9 +41,13 @@ cd android
 
 ## 更新とリリース
 
-Linuxの単体実行ファイル版は起動時または「更新確認」で公開済み最新Releaseを確認し、新しい `intercom-monitor-linux` をダウンロードして再起動します。実行ファイルのディレクトリへの書き込み権限が必要です。`.deb` 版は新しいReleaseを通知しますが、自動的には置き換えません。新しい `.deb` をダウンロードし、初回と同じ手順でインストールして更新してください。Androidは起動時と1日ごとに `intercom-camera.apk` を確認し、同じ署名の新しいAPKをダウンロードします。Androidアプリの「更新を適用」を押し、OSのインストーラーで更新してください。初回は不明なアプリのインストール許可が必要です。
+両アプリの画面に実行中のバージョンと更新状態が表示されます。「更新を確認・ダウンロード」から手動でも確認できます。
 
-Release公開時のGitHub Actionsはテスト後にLinuxバイナリ、Linux Mint向けamd64 `.deb`、署名済みAndroid APKをReleaseに追加します。Actions画面からタグを指定して手動実行すると、Releaseへのアップロードなしでビルドを検証できます。Androidの署名鍵を継続して安全に保管し、リポジトリには登録しないでください。Actionsには `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` のSecretsが必要です。
+Linuxは起動時にも最新Releaseを確認し、新しいバイナリをダウンロードして自動的に再起動します。単体実行ファイル版には、そのディレクトリへの書き込み権限が必要です。`.deb` 版はシステムのパッケージ管理ファイルを変更せず、更新版を `${XDG_DATA_HOME:-$HOME/.local/share}/intercom-monitor/intercom-monitor` に保存し、以後の起動でも新しい方を使用します。そのため `dpkg` が表示するパッケージのバージョンは自動では変わりません。実行中のバージョンはアプリ画面または `intercom-monitor --version` で確認してください。後からより新しい `.deb` をインストールした場合は、そのシステム版が優先されます。1.5以前の `.deb` 版にはこの機能がないため、初回のみ1.6以降の `.deb` を手動インストールしてください。
+
+Androidはカメラサービスの起動時と1日ごとにも `intercom-camera.apk` を確認し、同じ署名の新しいAPKをダウンロードします。自動インストールは行わないため、「更新を適用」を押し、OSのインストーラーで更新してください。初回は不明なアプリのインストール許可が必要です。失敗時は画面に理由が表示されます。
+
+Release公開時のGitHub Actionsはテスト後にLinux単体バイナリ、`.deb` 版の自動更新用バイナリ、Linux Mint向けamd64 `.deb`、署名済みAndroid APKをReleaseに追加します。Actions画面からタグを指定して手動実行すると、Releaseへのアップロードなしでビルドを検証できます。Androidの署名鍵を継続して安全に保管し、リポジトリには登録しないでください。Actionsには `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` のSecretsが必要です。
 
 Releaseタグは `Version1.3`、`Version1.10` のように指定します。Actionsは公開イベントのタグから両アプリのバージョンを設定します。AndroidのversionCodeは `メジャー × 1000 + マイナー` で、通信の16ビット制限によりマイナーは0〜999、versionCodeは65535以下です。`1.10` は `1.2` より新しいバージョンとして扱われます。ローカルビルドの既定は1.2です。
 

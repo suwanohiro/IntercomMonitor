@@ -13,12 +13,15 @@ import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var updateStatus: TextView
+    private lateinit var checkUpdate: Button
     private val handler = Handler(Looper.getMainLooper())
     private val refreshStatus = object : Runnable {
         override fun run() {
@@ -36,6 +39,12 @@ class MainActivity : Activity() {
                 CameraStreamService.networkState,
                 warning
             )
+            updateStatus.text = UpdateChecker.status + if (UpdateChecker.pendingFile(this@MainActivity).isFile) {
+                "\n適用待ちのAPKがあります"
+            } else {
+                ""
+            }
+            checkUpdate.isEnabled = !UpdateChecker.checking
             handler.postDelayed(this, 1000)
         }
     }
@@ -43,6 +52,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         status = TextView(this)
+        updateStatus = TextView(this)
+        @Suppress("DEPRECATION")
+        val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "取得できません"
+        checkUpdate = Button(this).apply {
+            text = "更新を確認・ダウンロード"
+            setOnClickListener { UpdateChecker.requestCheck(this@MainActivity) }
+        }
         val address = EditText(this).apply {
             hint = "LinuxのIPv4アドレス（空欄は自動検出）"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
@@ -80,12 +96,17 @@ class MainActivity : Activity() {
                 }
             }
         }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(status)
-            addView(address)
-            addView(saveAddress)
-            addView(update)
+        setContentView(ScrollView(this).apply {
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply { text = "Android バージョン $version" })
+                addView(status)
+                addView(address)
+                addView(saveAddress)
+                addView(updateStatus)
+                addView(checkUpdate)
+                addView(update)
+            })
         })
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)

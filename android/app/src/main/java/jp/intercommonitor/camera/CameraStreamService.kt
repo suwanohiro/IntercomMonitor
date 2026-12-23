@@ -29,7 +29,6 @@ import android.os.PowerManager
 import android.util.Log
 import android.util.Range
 import android.util.Size
-import org.json.JSONException
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.IOException
@@ -128,10 +127,7 @@ class CameraStreamService : Service() {
             openCamera()
             Thread({ networkLoop() }, "network").start()
             updates.scheduleWithFixedDelay({
-                try { UpdateChecker.check(this) }
-                catch (e: IOException) { Log.e(TAG, "更新確認に失敗", e) }
-                catch (e: JSONException) { Log.e(TAG, "更新情報が不正", e) }
-                catch (e: android.content.pm.PackageManager.NameNotFoundException) { Log.e(TAG, "パッケージ情報を取得できません", e) }
+                UpdateChecker.requestCheck(applicationContext)
             }, 0, 1, TimeUnit.DAYS)
         } catch (e: CameraAccessException) { initializationFailed(e) }
         catch (e: IllegalArgumentException) { initializationFailed(e) }
