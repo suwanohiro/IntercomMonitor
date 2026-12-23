@@ -387,6 +387,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stages_download_and_preserves_existing_on_failure() {
+        const CHILD_DIR: &str = "INTERCOM_TEST_DOWNLOAD_CHILD_DIR";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let dir = PathBuf::from(dir);
+            panic!(
+                "更新後に再起動できません: {}",
+                apply_with_args(
+                    DownloadedUpdate {
+                        temporary: dir.join("intercom-monitor.new"),
+                        destination: dir.join("installed"),
+                    },
+                    [OsString::from("--version")]
+                )
+                .unwrap_err()
+            );
+        }
         let Some(binary) = std::env::var_os("INTERCOM_TEST_BINARY") else {
             return;
         };
@@ -444,7 +459,19 @@ mod tests {
         server.join().unwrap();
         assert_eq!(fs::metadata(&temporary).unwrap().len(), size);
         assert_eq!(fs::read(&destination).unwrap(), b"original");
-        fs::remove_file(temporary).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "update::tests::stages_download_and_preserves_existing_on_failure",
+                "--nocapture",
+            ])
+            .env(CHILD_DIR, &dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains(version_label()));
+        assert!(!temporary.exists());
+        assert_eq!(fs::metadata(&destination).unwrap().len(), size);
         fs::remove_file(destination).unwrap();
         fs::remove_dir(dir).unwrap();
     }
@@ -452,6 +479,14 @@ mod tests {
 
 #[cfg(unix)]
 pub fn apply(update: DownloadedUpdate) -> Result<(), String> {
+    apply_with_args(update, std::env::args_os().skip(1))
+}
+
+#[cfg(unix)]
+fn apply_with_args(
+    update: DownloadedUpdate,
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     if let Err(error) = fs::rename(&update.temporary, &update.destination) {
         if let Err(cleanup) = fs::remove_file(&update.temporary) {
@@ -464,7 +499,7 @@ pub fn apply(update: DownloadedUpdate) -> Result<(), String> {
         return Err(format!("更新ファイルの置換失敗: {error}"));
     }
     let error = std::process::Command::new(update.destination)
-        .args(std::env::args_os().skip(1))
+        .args(args)
         .exec();
     Err(format!("再起動失敗: {error}"))
 }
