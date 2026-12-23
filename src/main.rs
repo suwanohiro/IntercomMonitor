@@ -12,35 +12,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn overlay_style(style: &mut egui::Style) {
-    for font in style.text_styles.values_mut() {
-        font.size *= 5.0;
-    }
-    if let Some(font) = &mut style.override_font_id {
-        font.size *= 5.0;
-    }
+fn configure_style(style: &mut egui::Style) {
     let visuals = &mut style.visuals;
-    visuals.window_fill = egui::Color32::TRANSPARENT;
-    visuals.panel_fill = egui::Color32::TRANSPARENT;
-    visuals.faint_bg_color = egui::Color32::TRANSPARENT;
-    visuals.extreme_bg_color = egui::Color32::TRANSPARENT;
-    visuals.code_bg_color = egui::Color32::TRANSPARENT;
-    visuals.selection.bg_fill = egui::Color32::TRANSPARENT;
-    visuals.window_shadow = egui::epaint::Shadow::NONE;
-    visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    visuals.window_fill = egui::Color32::from_rgb(37, 37, 38);
+    visuals.panel_fill = egui::Color32::from_rgb(30, 30, 30);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(30, 30, 30);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(0, 120, 212);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(55, 55, 61);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(70, 70, 78);
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(0, 120, 212);
+    visuals.widgets.open.bg_fill = egui::Color32::from_rgb(55, 55, 61);
+    visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
+    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
+    visuals.widgets.open.weak_bg_fill = visuals.widgets.open.bg_fill;
+    visuals.window_rounding = egui::Rounding::same(8.0);
     for widget in [
-        &mut visuals.widgets.noninteractive,
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        widget.bg_fill = egui::Color32::TRANSPARENT;
-        widget.weak_bg_fill = egui::Color32::TRANSPARENT;
+        widget.rounding = egui::Rounding::same(6.0);
     }
-    style.spacing.scroll = egui::style::ScrollStyle::solid();
-    style.spacing.scroll.foreground_color = true;
-    style.spacing.scroll.bar_width = 12.0;
+    style.spacing.item_spacing = egui::vec2(12.0, 12.0);
+    style.spacing.button_padding = egui::vec2(16.0, 10.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(18.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(18.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
 }
 
 fn configure_ui(ctx: &egui::Context) {
@@ -65,24 +70,28 @@ fn configure_ui(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
-    overlay_style(&mut style);
+    configure_style(&mut style);
     ctx.set_style(style);
 }
 
-fn add_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) {
-    let rail = ui.painter().add(egui::Shape::Noop);
-    let width = ui.spacing().slider_width;
-    let response = ui.add(slider);
-    let y = response.rect.center().y;
-    ui.painter().set(
-        rail,
-        egui::Shape::line_segment(
-            [
-                egui::pos2(response.rect.left(), y),
-                egui::pos2(response.rect.left() + width, y),
-            ],
-            egui::Stroke::new(2.0_f32, ui.visuals().widgets.noninteractive.fg_stroke.color),
-        ),
+fn status_text(ui: &mut egui::Ui, text: &str) {
+    let galley = ui.fonts(|fonts| {
+        fonts.layout(
+            text.to_owned(),
+            egui::FontId::proportional(56.0),
+            egui::Color32::WHITE,
+            ui.available_width(),
+        )
+    });
+    let (rect, _) =
+        ui.allocate_exact_size(galley.size() + egui::vec2(1.0, 0.0), egui::Sense::hover());
+    // egui's built-in font has no bold variant; offset a second pass for heavier glyphs.
+    ui.painter()
+        .galley(rect.min, galley.clone(), egui::Color32::WHITE);
+    ui.painter().galley(
+        rect.min + egui::vec2(1.0, 0.0),
+        galley,
+        egui::Color32::WHITE,
     );
 }
 
@@ -102,6 +111,7 @@ struct App {
     updates: mpsc::Receiver<Result<update::Update, String>>,
     update_tx: mpsc::Sender<Result<update::Update, String>>,
     checking: bool,
+    settings_open: bool,
 }
 
 impl App {
@@ -153,6 +163,7 @@ impl App {
             updates,
             update_tx,
             checking: false,
+            settings_open: false,
         };
         #[cfg(unix)]
         app.check_update();
@@ -238,100 +249,180 @@ impl App {
             );
         }
 
-        let margin = 8.0;
-        let width = ((screen.width() - 3.0 * margin) / 2.0).max(0.0);
-        let height = (screen.height() - 2.0 * margin).max(0.0);
-        egui::Area::new(egui::Id::new("status"))
-            .fixed_pos(screen.min + egui::vec2(margin, margin))
-            .show(ctx, |ui| {
-                ui.set_width(width);
-                egui::ScrollArea::vertical()
-                    .id_source("status-scroll")
-                    .max_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.label(&self.status);
-                        if let Some(notice) = &self.update_notice {
-                            ui.label(notice);
-                        }
-                        if let Some(error) = &self.error {
-                            ui.colored_label(egui::Color32::RED, error);
-                        }
-                    });
-            });
-        egui::Area::new(egui::Id::new("controls"))
-            .fixed_pos(egui::pos2(
-                screen.center().x + margin / 2.0,
-                screen.top() + margin,
-            ))
-            .show(ctx, |ui| {
-                ui.set_width(width);
-                egui::ScrollArea::vertical()
-                    .id_source("controls-scroll")
-                    .max_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().slider_width = ui.available_width() * 0.4;
-                        ui.heading("設定");
-                        ui.label(format!("Linux バージョン {}", update::version_label()));
-                        #[cfg(unix)]
-                        if ui
-                            .add_enabled(
-                                !self.checking,
-                                egui::Button::new("更新を確認・ダウンロード").wrap(true),
-                            )
-                            .clicked()
-                        {
-                            self.check_update();
-                        }
-                        if let Some(caps) = &self.caps {
-                            ui.label("解像度");
-                            egui::ComboBox::from_id_source("resolution")
-                                .width(ui.available_width())
-                                .selected_text(format!(
-                                    "{}×{}",
-                                    self.config.width, self.config.height
-                                ))
-                                .show_ui(ui, |ui| {
-                                    for &(w, h) in &caps.sizes {
-                                        let mut selected = (self.config.width, self.config.height);
-                                        if ui
-                                            .selectable_value(
-                                                &mut selected,
-                                                (w, h),
-                                                format!("{w}×{h}"),
-                                            )
-                                            .changed()
-                                        {
-                                            (self.config.width, self.config.height) = selected;
-                                        }
+        if !self.settings_open {
+            egui::Area::new(egui::Id::new("status"))
+                .fixed_pos(screen.min + egui::vec2(12.0, 12.0))
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_black_alpha(128))
+                        .rounding(8.0)
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.set_width((screen.width() - 160.0).max(1.0));
+                            egui::ScrollArea::vertical()
+                                .id_source("status-scroll")
+                                .max_height((screen.height() - 48.0).max(0.0))
+                                .show(ui, |ui| {
+                                    status_text(ui, &self.status);
+                                    if let Some(notice) = &self.update_notice {
+                                        ui.label(
+                                            egui::RichText::new(notice).color(egui::Color32::WHITE),
+                                        );
+                                    }
+                                    if let Some(error) = &self.error {
+                                        ui.colored_label(egui::Color32::LIGHT_RED, error);
                                     }
                                 });
-                            ui.label("ズーム");
-                            add_slider(
-                                ui,
-                                egui::Slider::new(&mut self.config.zoom, 1.0..=caps.max_zoom),
-                            );
-                        } else {
-                            ui.label("カメラ未接続");
-                        }
-                        ui.label("画質");
-                        add_slider(ui, egui::Slider::new(&mut self.config.quality, 10..=100));
-                        ui.label("FPS");
-                        egui::ComboBox::from_id_source("fps")
-                            .width(ui.available_width())
-                            .selected_text(self.config.fps.to_string())
-                            .show_ui(ui, |ui| {
-                                for fps in [1, 2, 3, 5] {
-                                    ui.selectable_value(&mut self.config.fps, fps, fps.to_string());
-                                }
+                        });
+                });
+            egui::Area::new(egui::Id::new("settings-button"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+                .show(ctx, |ui| {
+                    if ui.button("設定").clicked() {
+                        self.settings_open = true;
+                    }
+                });
+        }
+        if self.settings_open {
+            egui::Area::new(egui::Id::new("settings"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(30, 30, 30))
+                        .show(ui, |ui| {
+                            ui.set_min_size(screen.size());
+                            ui.set_max_size(screen.size());
+                            ui.scope(|ui| {
+                                ui.set_clip_rect(screen);
+                                ui.add_space(16.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(20.0);
+                                    ui.heading("設定");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_space(20.0);
+                                            if ui.button("閉じる").clicked() {
+                                                self.settings_open = false;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .id_source("settings-scroll")
+                                    .max_height((screen.height() - 85.0).max(0.0))
+                                    .show(ui, |ui| {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(20.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_max_width(640.0);
+                                                ui.spacing_mut().slider_width =
+                                                    (ui.available_width() * 0.6).min(360.0);
+                                                ui.heading("アプリ");
+                                                ui.label(format!(
+                                                    "Linux バージョン {}",
+                                                    update::version_label()
+                                                ));
+                                                #[cfg(unix)]
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.checking,
+                                                        egui::Button::new(
+                                                            "更新を確認・ダウンロード",
+                                                        )
+                                                        .wrap(true),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.check_update();
+                                                }
+                                                if let Some(notice) = &self.update_notice {
+                                                    ui.label(notice);
+                                                }
+                                                if let Some(error) = &self.error {
+                                                    ui.colored_label(
+                                                        egui::Color32::LIGHT_RED,
+                                                        error,
+                                                    );
+                                                }
+                                                ui.separator();
+                                                ui.heading("カメラ");
+                                                if let Some(caps) = &self.caps {
+                                                    ui.label("解像度");
+                                                    egui::ComboBox::from_id_source("resolution")
+                                                        .width(ui.available_width().min(360.0))
+                                                        .selected_text(format!(
+                                                            "{}×{}",
+                                                            self.config.width, self.config.height
+                                                        ))
+                                                        .show_ui(ui, |ui| {
+                                                            for &(w, h) in &caps.sizes {
+                                                                let mut selected = (
+                                                                    self.config.width,
+                                                                    self.config.height,
+                                                                );
+                                                                if ui
+                                                                    .selectable_value(
+                                                                        &mut selected,
+                                                                        (w, h),
+                                                                        format!("{w}×{h}"),
+                                                                    )
+                                                                    .changed()
+                                                                {
+                                                                    (
+                                                                        self.config.width,
+                                                                        self.config.height,
+                                                                    ) = selected;
+                                                                }
+                                                            }
+                                                        });
+                                                    ui.label("ズーム");
+                                                    ui.add(egui::Slider::new(
+                                                        &mut self.config.zoom,
+                                                        1.0..=caps.max_zoom,
+                                                    ));
+                                                } else {
+                                                    ui.label("カメラ未接続");
+                                                }
+                                                ui.label("画質");
+                                                ui.add(egui::Slider::new(
+                                                    &mut self.config.quality,
+                                                    10..=100,
+                                                ));
+                                                ui.label("FPS");
+                                                egui::ComboBox::from_id_source("fps")
+                                                    .width(ui.available_width().min(360.0))
+                                                    .selected_text(self.config.fps.to_string())
+                                                    .show_ui(ui, |ui| {
+                                                        for fps in [1, 2, 3, 5] {
+                                                            ui.selectable_value(
+                                                                &mut self.config.fps,
+                                                                fps,
+                                                                fps.to_string(),
+                                                            );
+                                                        }
+                                                    });
+                                                ui.label("横位置");
+                                                ui.add(egui::Slider::new(
+                                                    &mut self.config.pan_x,
+                                                    0.0..=1.0,
+                                                ));
+                                                ui.label("縦位置");
+                                                ui.add(egui::Slider::new(
+                                                    &mut self.config.pan_y,
+                                                    0.0..=1.0,
+                                                ));
+                                            });
+                                        });
+                                        ui.add_space(20.0);
+                                    });
                             });
-                        ui.label("横位置");
-                        add_slider(ui, egui::Slider::new(&mut self.config.pan_x, 0.0..=1.0));
-                        ui.label("縦位置");
-                        add_slider(ui, egui::Slider::new(&mut self.config.pan_y, 0.0..=1.0));
-                    });
-            });
+                        });
+                });
+        }
     }
 }
 
@@ -398,8 +489,12 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.settings_open {
+                self.settings_open = false;
+            } else {
+                self.fullscreen = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
         }
         let before = self.config.clone();
         ctx.input(|i| {
@@ -484,48 +579,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    fn assert_no_backgrounds(shapes: &[egui::epaint::ClippedShape]) {
-        for shape in shapes {
-            if let egui::Shape::Rect(rect) = &shape.shape {
-                if rect.fill.a() != 0 {
-                    assert!(
-                        rect.rect.width() <= 12.0,
-                        "unexpected filled UI background: {rect:?}"
-                    );
-                }
-            }
-        }
-    }
-
     #[test]
-    fn overlay_scales_all_text_styles_and_removes_backgrounds() {
-        let mut style = egui::Style::default();
-        style.override_font_id = Some(egui::FontId::proportional(17.0));
-        let original = style.clone();
-        overlay_style(&mut style);
-        for (name, font) in &original.text_styles {
-            assert_eq!(style.text_styles[name].size, font.size * 5.0);
-        }
-        assert_eq!(style.override_font_id.unwrap().size, 85.0);
-        let visuals = &style.visuals;
-        assert_eq!(visuals.window_fill, egui::Color32::TRANSPARENT);
-        assert_eq!(visuals.panel_fill, egui::Color32::TRANSPARENT);
-        assert_eq!(visuals.extreme_bg_color, egui::Color32::TRANSPARENT);
-        assert_eq!(visuals.selection.bg_fill, egui::Color32::TRANSPARENT);
-        for widget in [
-            &visuals.widgets.noninteractive,
-            &visuals.widgets.inactive,
-            &visuals.widgets.hovered,
-            &visuals.widgets.active,
-            &visuals.widgets.open,
-        ] {
-            assert_eq!(widget.bg_fill, egui::Color32::TRANSPARENT);
-            assert_eq!(widget.weak_bg_fill, egui::Color32::TRANSPARENT);
-        }
-    }
-
-    #[test]
-    fn camera_and_scrollable_overlays_render_within_the_screen() {
+    fn status_and_fullscreen_settings_are_usable() {
         for size in [egui::vec2(1920.0, 1080.0), egui::vec2(800.0, 600.0)] {
             let ctx = egui::Context::default();
             configure_ui(&ctx);
@@ -552,7 +607,7 @@ mod tests {
                     max_zoom: 4.0,
                 }),
                 texture: Some(texture),
-                status: "Connected".into(),
+                status: "2.0 FPS | v1.8 | 電池 100% (充電中) | 35℃ | Wi-Fi 4/4".into(),
                 error: None,
                 update_notice: None,
                 fullscreen: true,
@@ -563,6 +618,7 @@ mod tests {
                 updates,
                 update_tx,
                 checking: false,
+                settings_open: false,
             };
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             let input = || egui::RawInput {
@@ -592,78 +648,44 @@ mod tests {
             assert!(output.shapes[image + 1..]
                 .iter()
                 .any(|shape| matches!(shape.shape, egui::Shape::Text(_))));
-            assert_no_backgrounds(&output.shapes[image + 1..]);
-            let (status, controls) = ctx.memory(|memory| {
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_black_alpha(128)
+            )));
+            let status_texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        if text.galley.job.text == app.status {
+                            return Some(text);
+                        }
+                    }
+                    None
+                })
+                .collect();
+            assert_eq!(status_texts.len(), 2);
+            assert_eq!(
+                status_texts[0].galley.job.sections[0].format.font_id.size,
+                56.0
+            );
+            assert_eq!(
+                status_texts[0].galley.job.sections[0].format.color,
+                egui::Color32::WHITE
+            );
+            assert!(
+                status_texts[0].galley.size().y < size.y - 48.0,
+                "status text does not fit at {size:?}"
+            );
+            let (status, button) = ctx.memory(|memory| {
                 (
                     memory.area_rect(egui::Id::new("status")).unwrap(),
-                    memory.area_rect(egui::Id::new("controls")).unwrap(),
+                    memory.area_rect(egui::Id::new("settings-button")).unwrap(),
                 )
             });
             assert!(screen.contains_rect(status), "{size:?}: {status:?}");
-            assert!(screen.contains_rect(controls), "{size:?}: {controls:?}");
-            assert!(status.right() <= controls.left());
-
-            let scroll_id = egui::Id::new("controls").with(egui::Id::new("controls-scroll"));
-            let mut move_pointer = input();
-            move_pointer
-                .events
-                .push(egui::Event::PointerMoved(controls.center()));
-            let _ = ctx.run(move_pointer, |ctx| app.show_overlays(ctx));
-            let mut scroll = input();
-            scroll
-                .events
-                .push(egui::Event::Scroll(egui::vec2(0.0, -1000.0)));
-            let _ = ctx.run(scroll, |ctx| app.show_overlays(ctx));
-            let state = egui::scroll_area::State::load(&ctx, scroll_id).unwrap();
-            assert!(
-                state.offset.y > 0.0,
-                "controls cannot be scrolled at {size:?}"
-            );
-
-            for _ in 0..4 {
-                let mut scroll = input();
-                scroll
-                    .events
-                    .push(egui::Event::Scroll(egui::vec2(0.0, -5000.0)));
-                let _ = ctx.run(scroll, |ctx| app.show_overlays(ctx));
-            }
-            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
-            let rail = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::LineSegment { points, .. }
-                        if shape.clip_rect.contains(points[0])
-                            && shape.clip_rect.contains(points[1])
-                            && controls.contains(points[0]) =>
-                    {
-                        Some(*points)
-                    }
-                    _ => None,
-                })
-                .last()
-                .expect("visible slider");
-            let pos = egui::pos2(egui::lerp(rail[0].x..=rail[1].x, 0.9), rail[0].y);
-            let mut press = input();
-            press.events.push(egui::Event::PointerMoved(pos));
-            press.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = ctx.run(press, |ctx| app.show_overlays(ctx));
-            let mut release = input();
-            release.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            let _ = ctx.run(release, |ctx| app.show_overlays(ctx));
-            assert!(app.config.pan_y > 0.5, "slider did not respond at {size:?}");
-
-            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            assert!(screen.contains_rect(button), "{size:?}: {button:?}");
+            assert!(status.right() <= button.left());
             let find_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
                 shapes.iter().find_map(|shape| {
                     if let egui::Shape::Text(label) = &shape.shape {
@@ -675,7 +697,6 @@ mod tests {
                     None
                 })
             };
-            let fps = find_text(&output.shapes, "2").expect("visible FPS selection");
             let click = |ctx: &egui::Context, app: &mut App, pos| {
                 let mut press = input();
                 press.events.push(egui::Event::PointerMoved(pos));
@@ -695,13 +716,41 @@ mod tests {
                 });
                 let _ = ctx.run(release, |ctx| app.show_overlays(ctx));
             };
+            click(&ctx, &mut app, button.center());
+            assert!(app.settings_open);
+            let _ = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Rect(rect) if rect.fill == egui::Color32::from_rgb(30, 30, 30)
+                    && rect.rect.contains_rect(screen)
+            )));
+            let mut move_pointer = input();
+            move_pointer
+                .events
+                .push(egui::Event::PointerMoved(screen.center()));
+            let _ = ctx.run(move_pointer, |ctx| app.show_overlays(ctx));
+            let mut scroll = input();
+            scroll
+                .events
+                .push(egui::Event::Scroll(egui::vec2(0.0, -1000.0)));
+            let _ = ctx.run(scroll, |ctx| app.show_overlays(ctx));
+            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            assert!(
+                find_text(&output.shapes, "縦位置").is_some(),
+                "bottom of settings is not reachable at {size:?}"
+            );
+            let fps = find_text(&output.shapes, "2").expect("visible FPS selection");
             click(&ctx, &mut app, fps);
             let _ = ctx.run(input(), |ctx| app.show_overlays(ctx));
             let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
-            assert_no_backgrounds(&output.shapes);
             let option = find_text(&output.shapes, "1").expect("visible FPS option");
             click(&ctx, &mut app, option);
             assert_eq!(app.config.fps, 1, "FPS menu did not respond at {size:?}");
+            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            let close = find_text(&output.shapes, "閉じる").expect("visible close button");
+            click(&ctx, &mut app, close);
+            assert!(!app.settings_open);
         }
     }
 }

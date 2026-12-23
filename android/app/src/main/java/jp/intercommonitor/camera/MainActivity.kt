@@ -4,12 +4,20 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -17,9 +25,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : Activity() {
-    private lateinit var status: TextView
+    private lateinit var cameraStatus: TextView
+    private lateinit var networkStatus: TextView
+    private lateinit var permissionStatus: TextView
     private lateinit var updateStatus: TextView
     private lateinit var checkUpdate: Button
     private val handler = Handler(Looper.getMainLooper())
@@ -27,18 +40,16 @@ class MainActivity : Activity() {
         override fun run() {
             val warning = when {
                 checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ->
-                    "\nカメラ権限が必要です"
+                    "カメラ権限が必要です"
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
-                    "\n通知が許可されていません"
+                    "通知が許可されていません"
                 else -> ""
             }
-            status.text = getString(
-                R.string.service_status,
-                CameraStreamService.cameraState,
-                CameraStreamService.networkState,
-                warning
-            )
+            cameraStatus.text = CameraStreamService.cameraState
+            networkStatus.text = CameraStreamService.networkState
+            permissionStatus.text = warning
+            permissionStatus.visibility = if (warning.isEmpty()) View.GONE else View.VISIBLE
             updateStatus.text = UpdateChecker.status + if (UpdateChecker.pendingFile(this@MainActivity).isFile) {
                 "\n適用待ちのAPKがあります"
             } else {
@@ -49,65 +60,167 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun rounded(color: Int, radius: Int = 12, stroke: Int? = null) =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+
+    private fun label(text: String, size: Float, color: Int = TEXT, bold: Boolean = false) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun LinearLayout.addSpaced(view: View, top: Int = 0) {
+        addView(view, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(top) })
+    }
+
+    private fun card(title: String, subtitle: String, content: LinearLayout.() -> Unit): LinearLayout =
+        column().apply {
+            background = rounded(SURFACE, stroke = BORDER)
+            elevation = dp(2).toFloat()
+            setPadding(dp(20), dp(18), dp(20), dp(20))
+            addSpaced(label(title, 19f, TEXT, true))
+            addSpaced(label(subtitle, 13f, MUTED), 4)
+            content()
+        }
+
+    private fun action(text: String, primary: Boolean = false, listener: () -> Unit): Button =
+        Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            this.text = text
+            isAllCaps = false
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(MUTED, Color.WHITE)
+            ))
+            minHeight = dp(48)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = RippleDrawable(
+                ColorStateList.valueOf(Color.argb(70, 255, 255, 255)),
+                rounded(if (primary) BLUE else BUTTON, 8, if (primary) null else BORDER),
+                null
+            )
+            setOnClickListener { listener() }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        status = TextView(this)
-        updateStatus = TextView(this)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+            show(WindowInsetsCompat.Type.systemBars())
+        }
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName ?: "取得できません"
-        checkUpdate = Button(this).apply {
-            text = "更新を確認・ダウンロード"
-            setOnClickListener { UpdateChecker.requestCheck(this@MainActivity) }
+
+        cameraStatus = label("", 16f, TEXT, true)
+        networkStatus = label("", 16f, TEXT, true)
+        permissionStatus = label("", 14f, WARNING, true)
+        updateStatus = label("", 15f)
+        checkUpdate = action("更新を確認・ダウンロード", primary = true) {
+            UpdateChecker.requestCheck(this)
         }
+
         val address = EditText(this).apply {
-            hint = "LinuxのIPv4アドレス（空欄は自動検出）"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            hint = "例: 192.168.1.10"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            textSize = 16f
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+            background = rounded(INPUT, 8, BORDER)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minHeight = dp(52)
             setText(getSharedPreferences("network", MODE_PRIVATE).getString("monitor_address", ""))
         }
-        val saveAddress = Button(this).apply {
-            text = "接続先を設定"
-            setOnClickListener {
-                val value = address.text.toString().trim()
-                if (value.isNotEmpty() && parseMonitorAddress(value) == null) {
-                    address.error = "LinuxのIPv4アドレスを入力してください"
-                } else {
-                    getSharedPreferences("network", MODE_PRIVATE).edit()
-                        .putString("monitor_address", value).apply()
-                    address.error = null
-                    if (CameraStreamService.active) {
-                        startService(Intent(this@MainActivity, CameraStreamService::class.java)
-                            .setAction(CameraStreamService.ACTION_RECONNECT))
-                    }
+        val saveAddress = action("接続先を設定") {
+            val value = address.text.toString().trim()
+            if (value.isNotEmpty() && parseMonitorAddress(value) == null) {
+                address.error = "LinuxのIPv4アドレスを入力してください"
+            } else {
+                getSharedPreferences("network", MODE_PRIVATE).edit()
+                    .putString("monitor_address", value).apply()
+                address.error = null
+                if (CameraStreamService.active) {
+                    startService(Intent(this, CameraStreamService::class.java)
+                        .setAction(CameraStreamService.ACTION_RECONNECT))
                 }
+                Toast.makeText(this, "接続先を保存しました", Toast.LENGTH_SHORT).show()
             }
         }
-        val update = Button(this).apply {
-            text = "更新を適用"
-            setOnClickListener {
-                val file = UpdateChecker.pendingFile(this@MainActivity)
-                if (!file.isFile) {
-                    Toast.makeText(this@MainActivity, "ダウンロード済みの更新はありません", Toast.LENGTH_SHORT).show()
-                } else if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-                } else {
-                    val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
-                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                }
+        val update = action("更新を適用") {
+            val file = UpdateChecker.pendingFile(this)
+            if (!file.isFile) {
+                Toast.makeText(this, "ダウンロード済みの更新はありません", Toast.LENGTH_SHORT).show()
+            } else if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } else {
+                val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             }
         }
-        setContentView(ScrollView(this).apply {
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(TextView(this@MainActivity).apply { text = "Android バージョン $version" })
-                addView(status)
-                addView(address)
-                addView(saveAddress)
-                addView(updateStatus)
-                addView(checkUpdate)
-                addView(update)
-            })
+
+        val root = column().apply { setBackgroundColor(BACKGROUND) }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        root.addSpaced(column().apply {
+            setBackgroundColor(HEADER)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+            addSpaced(label("INTERCOM MONITOR", 12f, ACCENT, true))
+            addSpaced(label("カメラ", 24f, TEXT, true), 2)
         })
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            setPadding(dp(16), dp(16), dp(16), dp(24))
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        scroll.addView(column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addSpaced(card("稼働状況", "カメラとLinuxへの接続状態") {
+                addSpaced(label("カメラ", 13f, ACCENT, true), 18)
+                addSpaced(cameraStatus, 4)
+                addSpaced(label("Linux接続", 13f, ACCENT, true), 16)
+                addSpaced(networkStatus, 4)
+                addSpaced(permissionStatus, 12)
+            })
+            addSpaced(card("接続先", "空欄の場合はLinuxを自動検出します") {
+                addSpaced(label("LinuxのIPv4アドレス", 14f, TEXT, true), 18)
+                addSpaced(address, 8)
+                addSpaced(saveAddress, 12)
+            }, 16)
+            addSpaced(card("ソフトウェア更新", "Android バージョン $version") {
+                addSpaced(updateStatus, 18)
+                addSpaced(checkUpdate, 16)
+                addSpaced(update, 10)
+            }, 16)
+        })
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
+
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         } else {
@@ -145,5 +258,19 @@ class MainActivity : Activity() {
 
     private fun startCameraService() {
         startForegroundService(Intent(this, CameraStreamService::class.java))
+    }
+
+    private companion object {
+        val BACKGROUND = Color.rgb(30, 30, 30)
+        val HEADER = Color.rgb(37, 37, 38)
+        val SURFACE = Color.rgb(37, 37, 38)
+        val INPUT = Color.rgb(60, 60, 60)
+        val BUTTON = Color.rgb(55, 55, 61)
+        val BORDER = Color.rgb(75, 75, 80)
+        val BLUE = Color.rgb(0, 120, 212)
+        val ACCENT = Color.rgb(117, 190, 255)
+        val TEXT = Color.rgb(240, 240, 240)
+        val MUTED = Color.rgb(180, 180, 180)
+        val WARNING = Color.rgb(255, 190, 100)
     }
 }
