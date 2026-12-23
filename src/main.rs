@@ -43,6 +43,32 @@ fn overlay_style(style: &mut egui::Style) {
     style.spacing.scroll.bar_width = 12.0;
 }
 
+fn configure_ui(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    for path in [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+        "C:\\Windows\\Fonts\\meiryo.ttc",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("japanese".into(), egui::FontData::from_owned(bytes));
+            fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap()
+                .push("japanese".into());
+            break;
+        }
+    }
+    ctx.set_fonts(fonts);
+    let mut style = (*ctx.style()).clone();
+    overlay_style(&mut style);
+    ctx.set_style(style);
+}
+
 fn add_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) {
     let rail = ui.painter().add(egui::Shape::Noop);
     let width = ui.spacing().slider_width;
@@ -84,29 +110,7 @@ impl App {
         network: Network,
         startup_error: Option<String>,
     ) -> Self {
-        let mut fonts = egui::FontDefinitions::default();
-        for path in [
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
-            "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
-            "C:\\Windows\\Fonts\\meiryo.ttc",
-        ] {
-            if let Ok(bytes) = std::fs::read(path) {
-                fonts
-                    .font_data
-                    .insert("japanese".into(), egui::FontData::from_owned(bytes));
-                fonts
-                    .families
-                    .get_mut(&egui::FontFamily::Proportional)
-                    .unwrap()
-                    .push("japanese".into());
-                break;
-            }
-        }
-        cc.egui_ctx.set_fonts(fonts);
-        let mut style = (*cc.egui_ctx.style()).clone();
-        overlay_style(&mut style);
-        cc.egui_ctx.set_style(style);
+        configure_ui(&cc.egui_ctx);
         let (config, config_error) = match Config::load() {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error)),
@@ -480,14 +484,29 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    fn assert_no_backgrounds(shapes: &[egui::epaint::ClippedShape]) {
+        for shape in shapes {
+            if let egui::Shape::Rect(rect) = &shape.shape {
+                if rect.fill.a() != 0 {
+                    assert!(
+                        rect.rect.width() <= 12.0,
+                        "unexpected filled UI background: {rect:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn overlay_scales_all_text_styles_and_removes_backgrounds() {
         let mut style = egui::Style::default();
+        style.override_font_id = Some(egui::FontId::proportional(17.0));
         let original = style.clone();
         overlay_style(&mut style);
         for (name, font) in &original.text_styles {
             assert_eq!(style.text_styles[name].size, font.size * 5.0);
         }
+        assert_eq!(style.override_font_id.unwrap().size, 85.0);
         let visuals = &style.visuals;
         assert_eq!(visuals.window_fill, egui::Color32::TRANSPARENT);
         assert_eq!(visuals.panel_fill, egui::Color32::TRANSPARENT);
@@ -509,9 +528,7 @@ mod tests {
     fn camera_and_scrollable_overlays_render_within_the_screen() {
         for size in [egui::vec2(1920.0, 1080.0), egui::vec2(800.0, 600.0)] {
             let ctx = egui::Context::default();
-            let mut style = (*ctx.style()).clone();
-            overlay_style(&mut style);
-            ctx.set_style(style);
+            configure_ui(&ctx);
             let texture = ctx.load_texture(
                 "test-camera",
                 egui::ColorImage::new([640, 480], egui::Color32::GREEN),
@@ -575,16 +592,7 @@ mod tests {
             assert!(output.shapes[image + 1..]
                 .iter()
                 .any(|shape| matches!(shape.shape, egui::Shape::Text(_))));
-            for shape in &output.shapes[image + 1..] {
-                if let egui::Shape::Rect(rect) = &shape.shape {
-                    if rect.fill.a() != 0 {
-                        assert!(
-                            rect.rect.width() <= 12.0,
-                            "unexpected filled UI background: {rect:?}"
-                        );
-                    }
-                }
-            }
+            assert_no_backgrounds(&output.shapes[image + 1..]);
             let (status, controls) = ctx.memory(|memory| {
                 (
                     memory.area_rect(egui::Id::new("status")).unwrap(),
@@ -690,6 +698,7 @@ mod tests {
             click(&ctx, &mut app, fps);
             let _ = ctx.run(input(), |ctx| app.show_overlays(ctx));
             let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            assert_no_backgrounds(&output.shapes);
             let option = find_text(&output.shapes, "1").expect("visible FPS option");
             click(&ctx, &mut app, option);
             assert_eq!(app.config.fps, 1, "FPS menu did not respond at {size:?}");
