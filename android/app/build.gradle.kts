@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseVersion = providers.environmentVariable("INTERCOM_VERSION").orElse("1.2").get()
+val releaseParts = Regex("^([1-9][0-9]?)\\.(0|[1-9][0-9]{0,2})$").matchEntire(releaseVersion)
+    ?: error("INTERCOM_VERSION must use the format 1.2")
+val releaseCode = releaseParts.groupValues[1].toInt() * 1000 + releaseParts.groupValues[2].toInt()
+require(releaseCode <= 65535) { "INTERCOM_VERSION exceeds the 16-bit version code limit" }
+
 android {
     namespace = "jp.intercommonitor.camera"
     compileSdk = 35
@@ -14,8 +20,8 @@ android {
         applicationId = "jp.intercommonitor.camera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = releaseCode
+        versionName = releaseVersion
     }
     val storePath = System.getenv("INTERCOM_KEYSTORE")
     if (!storePath.isNullOrBlank()) {

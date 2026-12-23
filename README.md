@@ -35,6 +35,8 @@ cd android
 
 Linuxは起動時または「更新確認」で公開済み最新Releaseを確認し、新しい `intercom-monitor-linux` をダウンロードして再起動します。実行ファイルのディレクトリへの書き込み権限が必要です。Androidは起動時と1日ごとに `intercom-camera.apk` を確認し、同じ署名の新しいAPKをダウンロードします。Androidアプリの「更新を適用」を押し、OSのインストーラーで更新してください。初回は不明なアプリのインストール許可が必要です。
 
-Release公開時のGitHub Actionsはテスト後にLinuxバイナリと署名済みAndroid APKをReleaseに追加します。Androidの署名鍵を継続して安全に保管し、リポジトリには登録しないでください。Actionsには `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` のSecretsが必要です。署名設定がない場合、Androidのリリースジョブは失敗します。次のリリースではCargoとAndroidのバージョン名を同じ値にし、Androidの `versionCode` を増やしてから、対応する `v` 付きタグ名でReleaseを公開してください。
+Release公開時のGitHub Actionsはテスト後にLinuxバイナリと署名済みAndroid APKをReleaseに追加します。Androidの署名鍵を継続して安全に保管し、リポジトリには登録しないでください。Actionsには `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` のSecretsが必要です。
 
-現在のバージョンは `0.1.0` のため、Releaseタグには `v0.1.0` を指定してください。`Version1.0` は対応しません。公開済みReleaseのワークフロー再実行はそのタグのコミットを使用するため、修正を含むコミットを公開した後、新しい正しいタグでReleaseを作成してください。
+次のReleaseタグは `Version1.2` です。以降は `Version1.3`、`Version1.10` のように指定します。Actionsは公開イベントのタグから両アプリのバージョンを設定します。AndroidのversionCodeは `メジャー × 1000 + マイナー` で、通信の16ビット制限によりマイナーは0〜999、versionCodeは65535以下です。`1.10` は `1.2` より新しいバージョンとして扱われます。ローカルビルドの既定は1.2です。
+
+公開済みReleaseの再実行では元のタグのコミットが使われます。修正を含むコミットを公開し、そこを対象に `Version1.2` のReleaseを作成してください。古いLinux版は `Version1.2` タグを解釈できないため、1.2への初回更新はバイナリを手動で置き換えてください。

@@ -4,6 +4,14 @@ pub const HEADER_SIZE: usize = 11;
 const MAX_JPEG_SIZE: usize = 16 * 1024 * 1024;
 const MAX_CAPS_SIZE: usize = 8192;
 
+pub fn display_version(code: u16) -> String {
+    if code < 1000 {
+        code.to_string()
+    } else {
+        format!("{}.{}", code / 1000, code % 1000)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Caps {
     pub sizes: Vec<(u32, u32)>,
@@ -123,5 +131,12 @@ mod tests {
         assert!(Caps::parse("CAPS SIZES=0x5 MAX_ZOOM=1").is_err());
         assert!(Caps::parse("CAPS SIZES=1x1 MAX_ZOOM=NaN").is_err());
         assert!(read_frame(&mut [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1].as_slice()).is_err());
+    }
+
+    #[test]
+    fn version_codes_show_major_and_minor() {
+        assert_eq!(display_version(1), "1");
+        assert_eq!(display_version(1002), "1.2");
+        assert_eq!(display_version(1010), "1.10");
     }
 }

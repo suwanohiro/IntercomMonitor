@@ -34,9 +34,8 @@ pub fn check() -> Result<Option<PathBuf>, String> {
         .and_then(|r| r.error_for_status())
         .and_then(|r| r.json())
         .map_err(|e| format!("更新確認に失敗: {e}"))?;
-    let latest = semver::Version::parse(release.tag_name.trim_start_matches('v'))
-        .map_err(|e| format!("バージョンが不正: {e}"))?;
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
+    let latest = parse_release_version(&release.tag_name)?;
+    let current = current_version()?;
     if latest <= current {
         return Ok(None);
     }
@@ -100,6 +99,97 @@ pub fn check() -> Result<Option<PathBuf>, String> {
         return Err(e);
     }
     Ok(Some(tmp))
+}
+
+fn parse_release_version(tag: &str) -> Result<semver::Version, String> {
+    if let Some(number) = tag.strip_prefix("Version") {
+        let (major, minor) = number
+            .split_once('.')
+            .ok_or_else(|| format!("バージョンが不正: {tag}"))?;
+        if major.is_empty()
+            || major.starts_with('0')
+            || minor.is_empty()
+            || (minor.len() > 1 && minor.starts_with('0'))
+            || !major.bytes().all(|c| c.is_ascii_digit())
+            || !minor.bytes().all(|c| c.is_ascii_digit())
+        {
+            return Err(format!("バージョンが不正: {tag}"));
+        }
+        let major: u32 = major
+            .parse()
+            .map_err(|_| format!("バージョンが不正: {tag}"))?;
+        let minor: u32 = minor
+            .parse()
+            .map_err(|_| format!("バージョンが不正: {tag}"))?;
+        if minor > 999 || major > 65 || major * 1000 + minor > 65535 {
+            return Err(format!("バージョンが範囲外: {tag}"));
+        }
+        return semver::Version::parse(&format!("{major}.{minor}.0"))
+            .map_err(|e| format!("バージョンが不正: {e}"));
+    }
+    semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+        .map_err(|e| format!("バージョンが不正: {e}"))
+}
+
+fn current_version() -> Result<semver::Version, String> {
+    match option_env!("INTERCOM_VERSION") {
+        Some(version) => parse_release_version(&format!("Version{version}")),
+        None => semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_versions_compare_numerically() {
+        let versions: Vec<_> = [
+            "Version1.0",
+            "Version1.2",
+            "Version1.10",
+            "Version1.11",
+            "Version2.0",
+        ]
+        .iter()
+        .map(|tag| parse_release_version(tag).unwrap())
+        .collect();
+        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            parse_release_version("v0.1.0").unwrap(),
+            semver::Version::new(0, 1, 0)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_unrepresentable_tags() {
+        for tag in [
+            "Version1",
+            "Version01.2",
+            "Version1.02",
+            "Version1.1000",
+            "Version65.536",
+            "Version0.1",
+        ] {
+            assert!(parse_release_version(tag).is_err(), "{tag}");
+        }
+        assert!(parse_release_version("Version65.535").is_ok());
+    }
+
+    #[test]
+    fn current_version_uses_release_build_value() {
+        if let Some(version) = option_env!("INTERCOM_VERSION") {
+            assert_eq!(
+                current_version().unwrap(),
+                parse_release_version(&format!("Version{version}")).unwrap()
+            );
+        } else {
+            assert_eq!(
+                current_version().unwrap(),
+                semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
+            );
+        }
+    }
 }
 
 #[cfg(unix)]

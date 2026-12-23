@@ -143,7 +143,7 @@ impl App {
                 self.status = format!(
                     "{:.1} FPS | v{} | 電池 {}% ({}) | {}℃ | Wi-Fi {}/4{}",
                     self.fps,
-                    frame.version,
+                    protocol::display_version(frame.version),
                     frame.battery,
                     state,
                     frame.temperature,
