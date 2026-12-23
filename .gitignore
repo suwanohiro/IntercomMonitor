@@ -1,0 +1,9 @@
+/target/
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+*.iml
+*.jks
+*.keystore
+*.p12
+config.toml

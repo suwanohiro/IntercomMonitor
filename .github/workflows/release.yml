@@ -1,0 +1,70 @@
+name: Release builds
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Check release version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Upload Linux binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cp target/release/intercom-monitor intercom-monitor-linux
+          gh release upload "$TAG" intercom-monitor-linux --clobber
+
+  android:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Check release version and signing configuration
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          INTERCOM_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          INTERCOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          INTERCOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          test "$TAG" = "v$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)"
+          test -n "$KEYSTORE_BASE64"
+          test -n "$INTERCOM_STORE_PASSWORD"
+          test -n "$INTERCOM_KEY_ALIAS"
+          test -n "$INTERCOM_KEY_PASSWORD"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/intercom-signing.jks"
+      - name: Test and build APK
+        working-directory: android
+        env:
+          INTERCOM_KEYSTORE: ${{ runner.temp }}/intercom-signing.jks
+          INTERCOM_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          INTERCOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          INTERCOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - name: Upload Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk intercom-camera.apk
+          gh release upload "$TAG" intercom-camera.apk --clobber
