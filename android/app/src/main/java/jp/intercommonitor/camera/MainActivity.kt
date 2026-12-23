@@ -51,10 +51,24 @@ class MainActivity : Activity() {
         if (requestCode == 1) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startCamera()
             else status.text = "カメラ権限が必要です"
+        } else if (requestCode == 2) {
+            startCameraService()
+            if (results.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+                status.text = "稼働中（通知が許可されていません）"
+            }
         }
     }
 
     private fun startCamera() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+            return
+        }
+        startCameraService()
+    }
+
+    private fun startCameraService() {
         startForegroundService(Intent(this, CameraStreamService::class.java))
         status.text = "稼働中"
     }
