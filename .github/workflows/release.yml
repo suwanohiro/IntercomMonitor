@@ -18,7 +18,12 @@ jobs:
       - name: Check release version
         env:
           TAG: ${{ github.event.release.tag_name }}
-        run: test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+        run: |
+          expected="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$TAG" != "$expected" ]; then
+            echo "::error::Release tag '$TAG' does not match Cargo.toml. Publish a release with tag '$expected'."
+            exit 1
+          fi
       - run: cargo test --locked
       - run: cargo build --locked --release
       - name: Upload Linux binary
@@ -38,6 +43,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Check release version and signing configuration
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -47,11 +54,17 @@ jobs:
           INTERCOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -eu
-          test "$TAG" = "v$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)"
-          test -n "$KEYSTORE_BASE64"
-          test -n "$INTERCOM_STORE_PASSWORD"
-          test -n "$INTERCOM_KEY_ALIAS"
-          test -n "$INTERCOM_KEY_PASSWORD"
+          expected="v$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)"
+          if [ "$TAG" != "$expected" ]; then
+            echo "::error::Release tag '$TAG' does not match Android versionName. Publish a release with tag '$expected'."
+            exit 1
+          fi
+          for name in KEYSTORE_BASE64 INTERCOM_STORE_PASSWORD INTERCOM_KEY_ALIAS INTERCOM_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing Android signing configuration: $name. Configure the repository Actions secrets."
+              exit 1
+            fi
+          done
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/intercom-signing.jks"
       - name: Test and build APK
         working-directory: android
