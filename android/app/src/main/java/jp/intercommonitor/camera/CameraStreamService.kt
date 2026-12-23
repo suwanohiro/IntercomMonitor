@@ -42,6 +42,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class CameraStreamService : Service() {
     private lateinit var worker: HandlerThread
@@ -55,6 +56,7 @@ class CameraStreamService : Service() {
     private lateinit var wifiLock: WifiManager.WifiLock
     private val running = AtomicBoolean(false)
     private val sending = AtomicBoolean(false)
+    private val reconnectGeneration = AtomicInteger()
     private val sender = Executors.newSingleThreadExecutor()
     private val updates = Executors.newSingleThreadScheduledExecutor()
     private data class Connection(
@@ -150,6 +152,8 @@ class CameraStreamService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_RECONNECT) {
+            reconnectGeneration.incrementAndGet()
+            networkState = "接続先を変更して再接続中"
             discoverySocket?.close()
             try { socket?.close() } catch (e: IOException) { Log.w(TAG, "再接続の準備に失敗", e) }
         }
@@ -276,17 +280,24 @@ class CameraStreamService : Service() {
     }
 
     private fun networkLoop() {
+        var lastFailure: String? = null
+        var lastGeneration = reconnectGeneration.get()
         while (running.get()) {
+            val attemptGeneration = reconnectGeneration.get()
+            if (attemptGeneration != lastGeneration) {
+                lastFailure = null
+                lastGeneration = attemptGeneration
+            }
             try {
                 val configured = getSharedPreferences("network", MODE_PRIVATE)
                     .getString("monitor_address", "").orEmpty()
                 val server = if (configured.isEmpty()) {
-                    networkState = "Linuxを自動探索中（UDP 50000）"
+                    networkState = lastFailure ?: "Linuxを自動探索中（UDP 50000）"
                     discover() ?: continue
                 } else {
                     parseMonitorAddress(configured) ?: throw IOException("接続先のIPv4アドレスが不正です")
                 }
-                networkState = "Linuxに接続中（TCP 50001）"
+                networkState = lastFailure ?: "Linuxに接続中（TCP 50001）"
                 val connection = Socket()
                 socket = connection
                 connection.tcpNoDelay = true
@@ -297,6 +308,7 @@ class CameraStreamService : Service() {
                 stream.write("CAPS SIZES=$list MAX_ZOOM=$maxZoom\n".toByteArray(Charsets.UTF_8))
                 stream.flush()
                 this.connection = Connection(connection, stream)
+                lastFailure = null
                 networkState = "Linuxに接続済み（映像送信待ち）"
                 val input = connection.getInputStream().bufferedReader(Charsets.UTF_8)
                 while (running.get()) {
@@ -305,8 +317,9 @@ class CameraStreamService : Service() {
                 }
                 if (running.get()) networkState = "Linuxとの接続が切断されました。再接続します"
             } catch (e: IOException) {
-                if (running.get()) {
-                    networkState = "Linuxに接続できません。再試行します: ${e.message ?: e.javaClass.simpleName}"
+                if (running.get() && reconnectGeneration.get() == attemptGeneration) {
+                    lastFailure = connectionErrorMessage(e)
+                    networkState = lastFailure
                     Log.w(TAG, "接続失敗、再探索します", e)
                 }
             } finally {
@@ -314,7 +327,7 @@ class CameraStreamService : Service() {
                 try { socket?.close() } catch (e: IOException) { Log.w(TAG, "接続終了失敗", e) }
                 socket = null
             }
-            if (running.get()) {
+            if (running.get() && reconnectGeneration.get() == attemptGeneration) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return }
             }
         }

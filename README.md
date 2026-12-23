@@ -16,8 +16,9 @@ Androidは通知付きのフォアグラウンドサービスとして動作し�
 
 1. Linuxモニターを起動し、Androidと同じLANに接続してください。ゲストWi-Fiや端末間通信を遮断する設定は使用できません。
 2. Androidで「Linuxを自動探索中」のままの場合は、Linuxの端末で `hostname -I` を実行し、Androidと同じLANのIPv4アドレスをAndroidの接続先欄に入力して「接続先を設定」を押してください。空欄にして設定すると自動検出に戻ります。
-3. Linuxのファイアウォールが有効な場合、信頼できるLANに限ってUDP 50000（自動検出）とTCP 50001（映像）を許可してください。IP指定でもTCP 50001は必要です。例えばUFWでLANが `192.168.1.0/24` の場合は、実際のLANに置き換えて `sudo ufw allow from 192.168.1.0/24 to any port 50000 proto udp`、`sudo ufw allow from 192.168.1.0/24 to any port 50001 proto tcp` を実行します。
-4. Androidで「カメラで撮影中」と「Linuxへ映像を送信中」の両方を確認してください。接続やカメラのエラーも同じ画面に表示されます。
+3. Linuxで `ss -lnt | grep ':50001'` を実行し、TCP 50001が待受中か確認してください。表示されない場合はLinuxモニターの起動状態を確認してください。Androidに「Linuxから応答がありません」と表示される場合は、指定先IPとファイアウォールも確認してください。
+4. Linuxのファイアウォールが有効な場合、信頼できるLANに限ってUDP 50000（自動検出）とTCP 50001（映像）を許可してください。IP指定でもTCP 50001は必要です。例えばUFWでLANが `192.168.1.0/24` の場合は、実際のLANに置き換えて `sudo ufw allow from 192.168.1.0/24 to any port 50000 proto udp`、`sudo ufw allow from 192.168.1.0/24 to any port 50001 proto tcp` を実行します。
+5. Androidで「カメラで撮影中」と「Linuxへ映像を送信中」の両方を確認してください。接続やカメラのエラーも同じ画面に表示されます。
 
 ## ビルドとテスト
 
