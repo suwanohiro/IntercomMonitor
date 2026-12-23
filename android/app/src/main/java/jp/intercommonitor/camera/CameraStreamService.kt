@@ -57,9 +57,15 @@ class CameraStreamService : Service() {
     private val sending = AtomicBoolean(false)
     private val sender = Executors.newSingleThreadExecutor()
     private val updates = Executors.newSingleThreadScheduledExecutor()
-    private data class Connection(val socket: Socket, val output: DataOutputStream)
+    private data class Connection(
+        val socket: Socket,
+        val output: DataOutputStream,
+        val sentFrame: AtomicBoolean = AtomicBoolean(false)
+    )
     @Volatile private var socket: Socket? = null
+    @Volatile private var discoverySocket: DatagramSocket? = null
     @Volatile private var connection: Connection? = null
+    private var cameraFailed = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
@@ -82,6 +88,9 @@ class CameraStreamService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        active = true
+        cameraState = "カメラを準備中"
+        networkState = "接続を準備中"
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel("camera", "カメラ稼働中", NotificationManager.IMPORTANCE_LOW))
         val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
@@ -129,8 +138,22 @@ class CameraStreamService : Service() {
     }
 
     private fun initializationFailed(error: Exception) {
-        Log.e(TAG, "カメラの初期化に失敗", error)
+        cameraFailure("カメラの初期化に失敗", error)
+    }
+
+    private fun cameraFailure(message: String, error: Throwable? = null) {
+        cameraFailed = true
+        cameraState = if (error?.message.isNullOrBlank()) message else "$message: ${error?.message}"
+        Log.e(TAG, message, error)
         stopSelf()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_RECONNECT) {
+            discoverySocket?.close()
+            try { socket?.close() } catch (e: IOException) { Log.w(TAG, "再接続の準備に失敗", e) }
+        }
+        return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
@@ -147,14 +170,12 @@ class CameraStreamService : Service() {
             override fun onDisconnected(camera: CameraDevice) {
                 camera.close()
                 device = null
-                Log.e(TAG, "カメラ切断")
-                stopSelf()
+                cameraFailure("カメラが切断されました")
             }
             override fun onError(camera: CameraDevice, error: Int) {
                 camera.close()
                 device = null
-                Log.e(TAG, "カメラエラー: $error")
-                stopSelf()
+                cameraFailure("カメラエラー: $error")
             }
         }, handler)
     }
@@ -173,6 +194,7 @@ class CameraStreamService : Service() {
         newReader.setOnImageAvailableListener({ source ->
             val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
             image.use {
+                cameraState = "カメラで撮影中"
                 val target = connection
                 if (target != null && sending.compareAndSet(false, true)) {
                     val buffer = it.planes[0].buffer
@@ -182,6 +204,9 @@ class CameraStreamService : Service() {
                         try {
                             writeFrame(target.output, status(), bytes)
                             target.output.flush()
+                            if (connection === target && target.sentFrame.compareAndSet(false, true)) {
+                                networkState = "Linuxへ映像を送信中"
+                            }
                         } catch (e: IOException) {
                             Log.w(TAG, "フレーム送信失敗", e)
                             try { target.socket.close() } catch (closeError: IOException) { Log.w(TAG, "切断失敗", closeError) }
@@ -196,17 +221,16 @@ class CameraStreamService : Service() {
                 override fun onConfigured(configured: CameraCaptureSession) {
                     if (!running.get() || generation != current) { configured.close(); return }
                     session = configured
+                    cameraState = "カメラの撮影開始待ち"
                     applyCaptureMode()
                 }
                 override fun onConfigureFailed(configured: CameraCaptureSession) {
                     configured.close()
-                    Log.e(TAG, "カメラセッション作成失敗")
-                    stopSelf()
+                    cameraFailure("カメラセッション作成失敗")
                 }
             }, handler)
         } catch (e: CameraAccessException) {
-            Log.e(TAG, "カメラセッション作成失敗", e)
-            stopSelf()
+            cameraFailure("カメラセッション作成失敗", e)
         }
     }
 
@@ -239,24 +263,30 @@ class CameraStreamService : Service() {
             if (fps <= 5) handler.post(tick)
             else current.setRepeatingRequest(request(), null, handler)
         } catch (e: CameraAccessException) {
-            Log.e(TAG, "撮影モード変更失敗", e)
-            stopSelf()
+            cameraFailure("撮影モード変更失敗", e)
         } catch (e: IllegalStateException) {
-            Log.e(TAG, "撮影セッションが無効", e)
-            stopSelf()
+            cameraFailure("撮影セッションが無効", e)
         }
     }
 
     private fun captureOnce() {
         try { session?.capture(request(), null, handler) }
-        catch (e: CameraAccessException) { Log.e(TAG, "撮影失敗", e); stopSelf() }
-        catch (e: IllegalStateException) { Log.e(TAG, "撮影セッションが無効", e); stopSelf() }
+        catch (e: CameraAccessException) { cameraFailure("撮影失敗", e) }
+        catch (e: IllegalStateException) { cameraFailure("撮影セッションが無効", e) }
     }
 
     private fun networkLoop() {
         while (running.get()) {
             try {
-                val server = discover() ?: continue
+                val configured = getSharedPreferences("network", MODE_PRIVATE)
+                    .getString("monitor_address", "").orEmpty()
+                val server = if (configured.isEmpty()) {
+                    networkState = "Linuxを自動探索中（UDP 50000）"
+                    discover() ?: continue
+                } else {
+                    parseMonitorAddress(configured) ?: throw IOException("接続先のIPv4アドレスが不正です")
+                }
+                networkState = "Linuxに接続中（TCP 50001）"
                 val connection = Socket()
                 socket = connection
                 connection.tcpNoDelay = true
@@ -267,13 +297,18 @@ class CameraStreamService : Service() {
                 stream.write("CAPS SIZES=$list MAX_ZOOM=$maxZoom\n".toByteArray(Charsets.UTF_8))
                 stream.flush()
                 this.connection = Connection(connection, stream)
+                networkState = "Linuxに接続済み（映像送信待ち）"
                 val input = connection.getInputStream().bufferedReader(Charsets.UTF_8)
                 while (running.get()) {
                     val line = readCommand(input) ?: break
                     handler.post { command(line) }
                 }
+                if (running.get()) networkState = "Linuxとの接続が切断されました。再接続します"
             } catch (e: IOException) {
-                if (running.get()) Log.w(TAG, "接続失敗、再探索します", e)
+                if (running.get()) {
+                    networkState = "Linuxに接続できません。再試行します: ${e.message ?: e.javaClass.simpleName}"
+                    Log.w(TAG, "接続失敗、再探索します", e)
+                }
             } finally {
                 connection = null
                 try { socket?.close() } catch (e: IOException) { Log.w(TAG, "接続終了失敗", e) }
@@ -298,17 +333,24 @@ class CameraStreamService : Service() {
 
     private fun discover(): InetAddress? {
         DatagramSocket().use { udp ->
-            udp.broadcast = true
-            udp.soTimeout = 2000
-            val hello = "INTERCOM_HELLO".toByteArray(Charsets.UTF_8)
-            while (running.get()) {
-                udp.send(DatagramPacket(hello, hello.size, InetAddress.getByName("255.255.255.255"), 50000))
-                val data = ByteArray(128)
-                val response = DatagramPacket(data, data.size)
-                try {
-                    udp.receive(response)
-                    if (String(data, 0, response.length, Charsets.UTF_8) == "INTERCOM_ACK 50001") return response.address
-                } catch (_: SocketTimeoutException) { }
+            discoverySocket = udp
+            try {
+                udp.broadcast = true
+                udp.soTimeout = 2000
+                val hello = "INTERCOM_HELLO".toByteArray(Charsets.UTF_8)
+                while (running.get()) {
+                    if (!getSharedPreferences("network", MODE_PRIVATE)
+                            .getString("monitor_address", "").isNullOrEmpty()) return null
+                    udp.send(DatagramPacket(hello, hello.size, InetAddress.getByName("255.255.255.255"), 50000))
+                    val data = ByteArray(128)
+                    val response = DatagramPacket(data, data.size)
+                    try {
+                        udp.receive(response)
+                        if (String(data, 0, response.length, Charsets.UTF_8) == "INTERCOM_ACK 50001") return response.address
+                    } catch (_: SocketTimeoutException) { }
+                }
+            } finally {
+                discoverySocket = null
             }
         }
         return null
@@ -371,6 +413,8 @@ class CameraStreamService : Service() {
 
     override fun onDestroy() {
         running.set(false)
+        active = false
+        discoverySocket?.close()
         try { socket?.close() } catch (e: IOException) { Log.w(TAG, "接続終了失敗", e) }
         updates.shutdownNow()
         handler.post {
@@ -383,8 +427,19 @@ class CameraStreamService : Service() {
         }
         if (wakeLock.isHeld) wakeLock.release()
         if (wifiLock.isHeld) wifiLock.release()
+        if (!cameraFailed) cameraState = "カメラは停止中"
+        networkState = "接続は停止中"
         super.onDestroy()
     }
 
-    companion object { private const val TAG = "IntercomCamera" }
+    companion object {
+        private const val TAG = "IntercomCamera"
+        const val ACTION_RECONNECT = "jp.intercommonitor.camera.RECONNECT"
+        @Volatile var active = false
+            private set
+        @Volatile var cameraState = "カメラは停止中"
+            private set
+        @Volatile var networkState = "接続は停止中"
+            private set
+    }
 }
