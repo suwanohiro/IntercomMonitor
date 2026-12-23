@@ -19,13 +19,14 @@ struct App {
     texture: Option<egui::TextureHandle>,
     status: String,
     error: Option<String>,
+    update_notice: Option<String>,
     fullscreen: bool,
     frame_time: Option<Instant>,
     fps: f32,
     save: mpsc::Sender<Config>,
     save_errors: mpsc::Receiver<String>,
-    updates: mpsc::Receiver<Result<Option<std::path::PathBuf>, String>>,
-    update_tx: mpsc::Sender<Result<Option<std::path::PathBuf>, String>>,
+    updates: mpsc::Receiver<Result<update::Update, String>>,
+    update_tx: mpsc::Sender<Result<update::Update, String>>,
     checking: bool,
 }
 
@@ -78,6 +79,7 @@ impl App {
             texture: None,
             status: "接続待ち".into(),
             error,
+            update_notice: None,
             fullscreen: true,
             frame_time: None,
             fps: 0.0,
@@ -203,14 +205,24 @@ impl eframe::App for App {
             self.checking = false;
             match result {
                 #[cfg(unix)]
-                Ok(Some(path)) => {
+                Ok(update::Update::Binary(path)) => {
                     if let Err(e) = update::apply(path) {
                         self.error = Some(e);
                     }
                 }
                 #[cfg(not(unix))]
-                Ok(Some(_)) => self.error = Some("このOSは自動更新に対応していません".into()),
-                Ok(None) => self.status = "ソフトウェアは最新です".into(),
+                Ok(update::Update::Binary(_)) => {
+                    self.error = Some("このOSは自動更新に対応していません".into())
+                }
+                Ok(update::Update::PackageAvailable(version)) => {
+                    self.update_notice = Some(format!(
+                        "{version} が公開されています。新しい .deb をインストールしてください"
+                    ))
+                }
+                Ok(update::Update::Current) => {
+                    self.update_notice = None;
+                    self.status = "ソフトウェアは最新です".into();
+                }
                 Err(e) => self.error = Some(e),
             }
         }
@@ -250,6 +262,9 @@ impl eframe::App for App {
         }
         egui::TopBottomPanel::top("status").show(ctx, |ui| {
             ui.label(&self.status);
+            if let Some(notice) = &self.update_notice {
+                ui.label(notice);
+            }
             if let Some(error) = &self.error {
                 ui.colored_label(egui::Color32::RED, error);
             }

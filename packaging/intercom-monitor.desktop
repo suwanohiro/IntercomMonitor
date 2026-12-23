@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Intercom Monitor
+Name[ja]=インターホンモニター
+Comment=Monitor an Android camera over the local network
+Comment[ja]=Androidカメラの映像をローカルネットワークで表示します
+Exec=intercom-monitor
+Icon=video-display
+Terminal=false
+Categories=AudioVideo;Video;

@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf};
+use std::{
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+fn config_path(
+    packaged: bool,
+    executable: &Path,
+    config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> io::Result<PathBuf> {
+    if !packaged {
+        return Ok(executable.with_file_name("config.toml"));
+    }
+    let base = config_home
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "設定ディレクトリが不明です"))?;
+    Ok(base.join("intercom-monitor").join("config.toml"))
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -29,7 +54,12 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> io::Result<PathBuf> {
-        Ok(std::env::current_exe()?.with_file_name("config.toml"))
+        config_path(
+            option_env!("INTERCOM_PACKAGE") == Some("deb"),
+            &std::env::current_exe()?,
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
 
     pub fn load() -> Result<Self, String> {
@@ -60,6 +90,14 @@ impl Config {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path().map_err(|e| e.to_string())?;
+        self.save_at(&path, option_env!("INTERCOM_PACKAGE") == Some("deb"))
+    }
+
+    fn save_at(&self, path: &Path, packaged: bool) -> Result<(), String> {
+        if packaged {
+            let parent = path.parent().ok_or("設定ディレクトリが不明です")?;
+            fs::create_dir_all(parent).map_err(|e| format!("設定ディレクトリの作成に失敗: {e}"))?;
+        }
         let tmp = path.with_extension("toml.tmp");
         let data = toml::to_string(self).map_err(|e| e.to_string())?;
         fs::write(&tmp, data).map_err(|e| format!("設定の書き込みに失敗: {e}"))?;
@@ -73,5 +111,67 @@ impl Config {
             format!("FPS {}\n", self.fps),
             format!("CROP {} {} {}\n", self.zoom, self.pan_x, self.pan_y),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_config_stays_next_to_executable() {
+        let exe = std::env::temp_dir().join("monitor");
+        assert_eq!(
+            config_path(false, &exe, None, None).unwrap(),
+            exe.with_file_name("config.toml")
+        );
+    }
+
+    #[test]
+    fn packaged_config_uses_xdg_or_home() {
+        let root = std::env::temp_dir();
+        let xdg = root.join("custom-config");
+        let home = root.join("home");
+        let exe = root.join("monitor");
+        let path = |base: &Path| base.join("intercom-monitor").join("config.toml");
+        assert_eq!(
+            config_path(
+                true,
+                &exe,
+                Some(xdg.clone().into()),
+                Some(home.clone().into())
+            )
+            .unwrap(),
+            path(&xdg)
+        );
+        assert_eq!(
+            config_path(
+                true,
+                &exe,
+                Some("relative".into()),
+                Some(home.clone().into())
+            )
+            .unwrap(),
+            path(&home.join(".config"))
+        );
+        assert!(config_path(true, &exe, None, None).is_err());
+    }
+
+    #[test]
+    fn packaged_save_creates_config_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "intercom-config-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = Config::default();
+        let path = root.join("intercom-monitor").join("config.toml");
+        config.save_at(&path, true).unwrap();
+        let restored: Config = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(restored, config);
+        fs::remove_dir_all(root).unwrap();
     }
 }

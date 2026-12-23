@@ -22,7 +22,28 @@ struct Asset {
     size: u64,
 }
 
-pub fn check() -> Result<Option<PathBuf>, String> {
+pub enum Update {
+    Current,
+    PackageAvailable(String),
+    Binary(PathBuf),
+}
+
+fn before_download(
+    latest: &semver::Version,
+    current: &semver::Version,
+    tag: &str,
+    packaged: bool,
+) -> Option<Update> {
+    if latest <= current {
+        Some(Update::Current)
+    } else if packaged {
+        Some(Update::PackageAvailable(tag.to_owned()))
+    } else {
+        None
+    }
+}
+
+pub fn check() -> Result<Update, String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("IntercomMonitor")
         .timeout(Duration::from_secs(120))
@@ -36,8 +57,13 @@ pub fn check() -> Result<Option<PathBuf>, String> {
         .map_err(|e| format!("更新確認に失敗: {e}"))?;
     let latest = parse_release_version(&release.tag_name)?;
     let current = current_version()?;
-    if latest <= current {
-        return Ok(None);
+    if let Some(result) = before_download(
+        &latest,
+        &current,
+        &release.tag_name,
+        option_env!("INTERCOM_PACKAGE") == Some("deb"),
+    ) {
+        return Ok(result);
     }
     let asset = release
         .assets
@@ -98,7 +124,7 @@ pub fn check() -> Result<Option<PathBuf>, String> {
         }
         return Err(e);
     }
-    Ok(Some(tmp))
+    Ok(Update::Binary(tmp))
 }
 
 fn parse_release_version(tag: &str) -> Result<semver::Version, String> {
@@ -189,6 +215,21 @@ mod tests {
                 semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn packaged_updates_do_not_replace_the_installed_binary() {
+        let current = semver::Version::new(1, 2, 0);
+        let latest = semver::Version::new(1, 3, 0);
+        assert!(matches!(
+            before_download(&latest, &current, "Version1.3", true),
+            Some(Update::PackageAvailable(tag)) if tag == "Version1.3"
+        ));
+        assert!(before_download(&latest, &current, "Version1.3", false).is_none());
+        assert!(matches!(
+            before_download(&current, &current, "Version1.2", true),
+            Some(Update::Current)
+        ));
     }
 }
 
