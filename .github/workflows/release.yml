@@ -65,20 +65,21 @@ jobs:
           Version: $INTERCOM_VERSION
           Architecture: amd64
           Maintainer: IntercomMonitor contributors
-          Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcb1, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-cursor0, libwayland-egl1, libgl1, fonts-noto-cjk
+          Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libx11-xcb1, libxcb1, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-cursor0, libwayland-egl1, libgl1, fonts-ipafont-gothic | fonts-noto-cjk
           Section: video
           Priority: optional
           Description: Monitor an Android camera over the local network
           EOF
           dpkg-deb --build --root-owner-group "$package" "intercom-monitor_${INTERCOM_VERSION}_amd64.deb"
       - name: Verify Debian installation and launch
+        timeout-minutes: 5
         run: |
           set -eu
           package="intercom-monitor_${INTERCOM_VERSION}_amd64.deb"
           test "$(dpkg-deb -f "$package" Version)" = "$INTERCOM_VERSION"
           test "$(dpkg-deb -f "$package" Architecture)" = amd64
           desktop-file-validate packaging/intercom-monitor.desktop
-          sudo apt-get install -y "./$package"
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=2 install -y "./$package"
           test -x /usr/bin/intercom-monitor
           test -f /usr/share/applications/intercom-monitor.desktop
           xvfb-run -a sh -c '

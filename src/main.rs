@@ -35,6 +35,7 @@ impl App {
         let mut fonts = egui::FontDefinitions::default();
         for path in [
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
             "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
             "C:\\Windows\\Fonts\\meiryo.ttc",
         ] {
