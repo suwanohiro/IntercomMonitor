@@ -99,7 +99,14 @@ pub fn check() -> Result<Update, String> {
         let parent = destination.parent().ok_or("更新先ディレクトリが不明です")?;
         fs::create_dir_all(parent).map_err(|e| format!("更新先の作成に失敗: {e}"))?;
     }
-    let tmp = destination.with_file_name("intercom-monitor.new");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("更新用一時ファイルを作成できません: {e}"))?
+        .as_nanos();
+    let tmp = destination.with_file_name(format!(
+        "intercom-monitor.{}.{nonce}.new",
+        std::process::id()
+    ));
     let response = client
         .get(&asset.browser_download_url)
         .send()
