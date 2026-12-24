@@ -29,15 +29,10 @@ import android.os.PowerManager
 import android.util.Log
 import android.util.Range
 import android.util.Size
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.IOException
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,14 +53,7 @@ class CameraStreamService : Service() {
     private val reconnectGeneration = AtomicInteger()
     private val sender = Executors.newSingleThreadExecutor()
     private val updates = Executors.newSingleThreadScheduledExecutor()
-    private data class Connection(
-        val socket: Socket,
-        val output: DataOutputStream,
-        val sentFrame: AtomicBoolean = AtomicBoolean(false)
-    )
-    @Volatile private var socket: Socket? = null
-    @Volatile private var discoverySocket: DatagramSocket? = null
-    @Volatile private var connection: Connection? = null
+    @Volatile private var monitors: MonitorHub? = null
     private var cameraFailed = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -125,7 +113,7 @@ class CameraStreamService : Service() {
             sensor = requireNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE))
             resolution = sizes.firstOrNull { it.width == 1280 && it.height == 720 } ?: sizes.first()
             openCamera()
-            Thread({ networkLoop() }, "network").start()
+            restartNetworking()
             updates.scheduleWithFixedDelay({
                 UpdateChecker.requestCheck(applicationContext)
             }, 0, 1, TimeUnit.DAYS)
@@ -148,10 +136,7 @@ class CameraStreamService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_RECONNECT) {
-            reconnectGeneration.incrementAndGet()
-            networkState = "接続先を変更して再接続中"
-            discoverySocket?.close()
-            try { socket?.close() } catch (e: IOException) { Log.w(TAG, "再接続の準備に失敗", e) }
+            restartNetworking()
         }
         return START_STICKY
     }
@@ -195,21 +180,19 @@ class CameraStreamService : Service() {
             val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
             image.use {
                 cameraState = "カメラで撮影中"
-                val target = connection
+                val target = monitors
                 if (target != null && sending.compareAndSet(false, true)) {
                     val buffer = it.planes[0].buffer
                     val bytes = ByteArray(buffer.remaining())
                     buffer.get(bytes)
                     sender.execute {
                         try {
-                            writeFrame(target.output, status(), bytes)
-                            target.output.flush()
-                            if (connection === target && target.sentFrame.compareAndSet(false, true)) {
-                                networkState = "Linuxへ映像を送信中"
-                            }
+                            val packet = ByteArrayOutputStream(bytes.size + 11)
+                            writeFrame(DataOutputStream(packet), status(), bytes)
+                            target.broadcast(packet.toByteArray())
                         } catch (e: IOException) {
-                            Log.w(TAG, "フレーム送信失敗", e)
-                            try { target.socket.close() } catch (closeError: IOException) { Log.w(TAG, "切断失敗", closeError) }
+                            Log.w(TAG, "フレームの準備に失敗", e)
+                            networkState = "フレームの準備に失敗: ${e.message}"
                         } finally { sending.set(false) }
                     }
                 }
@@ -275,94 +258,39 @@ class CameraStreamService : Service() {
         catch (e: IllegalStateException) { cameraFailure("撮影セッションが無効", e) }
     }
 
-    private fun networkLoop() {
-        var lastFailure: String? = null
-        var lastGeneration = reconnectGeneration.get()
-        while (running.get()) {
-            val attemptGeneration = reconnectGeneration.get()
-            if (attemptGeneration != lastGeneration) {
-                lastFailure = null
-                lastGeneration = attemptGeneration
-            }
-            try {
-                val configured = getSharedPreferences("network", MODE_PRIVATE)
-                    .getString("monitor_address", "").orEmpty()
-                val server = if (configured.isEmpty()) {
-                    networkState = lastFailure ?: "Linuxを自動探索中（UDP 50000）"
-                    discover() ?: continue
-                } else {
-                    parseMonitorAddress(configured) ?: throw IOException("接続先のIPv4アドレスが不正です")
-                }
-                networkState = lastFailure ?: "Linuxに接続中（TCP 50001）"
-                val connection = Socket()
-                socket = connection
-                connection.tcpNoDelay = true
-                connection.connect(InetSocketAddress(server, 50001), 5000)
-                val stream = DataOutputStream(connection.getOutputStream())
-                val list = sizes.joinToString(",") { "${it.width}x${it.height}" }
-                val maxZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
-                stream.write("CAPS SIZES=$list MAX_ZOOM=$maxZoom\n".toByteArray(Charsets.UTF_8))
-                stream.flush()
-                this.connection = Connection(connection, stream)
-                lastFailure = null
-                networkState = "Linuxに接続済み（映像送信待ち）"
-                val input = connection.getInputStream().bufferedReader(Charsets.UTF_8)
-                while (running.get()) {
-                    val line = readCommand(input) ?: break
-                    handler.post { command(line) }
-                }
-                if (running.get()) networkState = "Linuxとの接続が切断されました。再接続します"
-            } catch (e: IOException) {
-                if (running.get() && reconnectGeneration.get() == attemptGeneration) {
-                    lastFailure = connectionErrorMessage(e)
-                    networkState = lastFailure
-                    Log.w(TAG, "接続失敗、再探索します", e)
-                }
-            } finally {
-                connection = null
-                try { socket?.close() } catch (e: IOException) { Log.w(TAG, "接続終了失敗", e) }
-                socket = null
-            }
-            if (running.get() && reconnectGeneration.get() == attemptGeneration) {
-                try { Thread.sleep(2000) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return }
-            }
+    private fun restartNetworking() {
+        val generation = reconnectGeneration.incrementAndGet()
+        monitors?.stop()
+        monitors = null
+        if (!running.get() || !::characteristics.isInitialized) return
+        val preferences = getSharedPreferences("network", MODE_PRIVATE)
+        val discoveryPort = preferences.getInt("discovery_port", DEFAULT_DISCOVERY_PORT)
+        val streamPort = preferences.getInt("stream_port", DEFAULT_STREAM_PORT)
+        val addresses = parseMonitorAddresses(preferences.getString("monitor_address", "").orEmpty())
+        if (discoveryPort !in 1..65535 || streamPort !in 1..65535 || addresses == null) {
+            networkState = "接続先またはポート設定が不正です"
+            return
         }
-    }
-
-    private fun readCommand(input: BufferedReader): String? {
-        val line = StringBuilder()
-        while (true) {
-            val char = input.read()
-            if (char == -1) return if (line.isEmpty()) null else throw IOException("コマンドが途中で終了")
-            if (char == '\n'.code) return line.toString()
-            if (line.length >= 512) throw IOException("コマンドが長すぎます")
-            line.append(char.toChar())
-        }
-    }
-
-    private fun discover(): InetAddress? {
-        DatagramSocket().use { udp ->
-            discoverySocket = udp
-            try {
-                udp.broadcast = true
-                udp.soTimeout = 2000
-                val hello = "INTERCOM_HELLO".toByteArray(Charsets.UTF_8)
-                while (running.get()) {
-                    if (!getSharedPreferences("network", MODE_PRIVATE)
-                            .getString("monitor_address", "").isNullOrEmpty()) return null
-                    udp.send(DatagramPacket(hello, hello.size, InetAddress.getByName("255.255.255.255"), 50000))
-                    val data = ByteArray(128)
-                    val response = DatagramPacket(data, data.size)
-                    try {
-                        udp.receive(response)
-                        if (String(data, 0, response.length, Charsets.UTF_8) == "INTERCOM_ACK 50001") return response.address
-                    } catch (_: SocketTimeoutException) { }
+        val list = sizes.joinToString(",") { "${it.width}x${it.height}" }
+        val maxZoom = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        val caps = "CAPS SIZES=$list MAX_ZOOM=$maxZoom\n"
+        monitors = MonitorHub(
+            discoveryPort, streamPort, addresses.map { InetSocketAddress(it, streamPort) }, caps,
+            onCommand = { line ->
+                handler.post {
+                    if (reconnectGeneration.get() == generation) command(line)
                 }
-            } finally {
-                discoverySocket = null
+            },
+            onStatus = { state ->
+                if (reconnectGeneration.get() == generation) networkState = state
+            },
+            onError = { message, error ->
+                Log.w(TAG, message, error)
+                if (reconnectGeneration.get() == generation) {
+                    networkState = "$message: ${connectionErrorMessage(error)}"
+                }
             }
-        }
-        return null
+        ).also { it.start() }
     }
 
     private fun command(line: String) {
@@ -423,8 +351,9 @@ class CameraStreamService : Service() {
     override fun onDestroy() {
         running.set(false)
         active = false
-        discoverySocket?.close()
-        try { socket?.close() } catch (e: IOException) { Log.w(TAG, "接続終了失敗", e) }
+        reconnectGeneration.incrementAndGet()
+        monitors?.stop()
+        monitors = null
         updates.shutdownNow()
         handler.post {
             handler.removeCallbacks(tick)

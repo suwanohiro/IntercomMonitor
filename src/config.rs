@@ -36,6 +36,9 @@ pub struct Config {
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
+    pub discovery_port: u16,
+    pub stream_port: u16,
+    pub font_size: f32,
 }
 
 impl Default for Config {
@@ -48,11 +51,35 @@ impl Default for Config {
             zoom: 1.0,
             pan_x: 0.5,
             pan_y: 0.5,
+            discovery_port: 50000,
+            stream_port: 50001,
+            font_size: 56.0,
         }
     }
 }
 
 impl Config {
+    fn validate(&self) -> Result<(), String> {
+        if self.width == 0
+            || self.height == 0
+            || !(1..=100).contains(&self.quality)
+            || !(1..=30).contains(&self.fps)
+            || !self.zoom.is_finite()
+            || self.zoom < 1.0
+            || !self.pan_x.is_finite()
+            || !(0.0..=1.0).contains(&self.pan_x)
+            || !self.pan_y.is_finite()
+            || !(0.0..=1.0).contains(&self.pan_y)
+            || self.discovery_port == 0
+            || self.stream_port == 0
+            || !self.font_size.is_finite()
+            || !(24.0..=80.0).contains(&self.font_size)
+        {
+            return Err("設定値が範囲外です".into());
+        }
+        Ok(())
+    }
+
     pub fn path() -> io::Result<PathBuf> {
         config_path(
             option_env!("INTERCOM_PACKAGE") == Some("deb"),
@@ -68,19 +95,7 @@ impl Config {
             Ok(data) => {
                 let c: Self =
                     toml::from_str(&data).map_err(|e| format!("設定の解析に失敗: {e}"))?;
-                if c.width == 0
-                    || c.height == 0
-                    || !(1..=100).contains(&c.quality)
-                    || !(1..=30).contains(&c.fps)
-                    || !c.zoom.is_finite()
-                    || c.zoom < 1.0
-                    || !c.pan_x.is_finite()
-                    || !(0.0..=1.0).contains(&c.pan_x)
-                    || !c.pan_y.is_finite()
-                    || !(0.0..=1.0).contains(&c.pan_y)
-                {
-                    return Err("設定値が範囲外です".into());
-                }
+                c.validate()?;
                 Ok(c)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -173,5 +188,27 @@ mod tests {
         let restored: Config = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(restored, config);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn older_settings_gain_valid_defaults_and_validate_new_values() {
+        let config: Config = toml::from_str("quality = 80\n").unwrap();
+        assert_eq!(
+            (config.discovery_port, config.stream_port, config.font_size),
+            (50000, 50001, 56.0)
+        );
+        assert!(config.validate().is_ok());
+        assert!(Config {
+            stream_port: 0,
+            ..config.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(Config {
+            font_size: f32::NAN,
+            ..config
+        }
+        .validate()
+        .is_err());
     }
 }

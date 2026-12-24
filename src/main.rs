@@ -1,6 +1,7 @@
 mod config;
 mod net;
 mod protocol;
+mod ui;
 mod update;
 
 use config::Config;
@@ -11,89 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-fn configure_style(style: &mut egui::Style) {
-    let visuals = &mut style.visuals;
-    visuals.window_fill = egui::Color32::from_rgb(37, 37, 38);
-    visuals.panel_fill = egui::Color32::from_rgb(30, 30, 30);
-    visuals.extreme_bg_color = egui::Color32::from_rgb(30, 30, 30);
-    visuals.selection.bg_fill = egui::Color32::from_rgb(0, 120, 212);
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(55, 55, 61);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(70, 70, 78);
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(0, 120, 212);
-    visuals.widgets.open.bg_fill = egui::Color32::from_rgb(55, 55, 61);
-    visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
-    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.open.weak_bg_fill = visuals.widgets.open.bg_fill;
-    visuals.window_rounding = egui::Rounding::same(8.0);
-    for widget in [
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.rounding = egui::Rounding::same(6.0);
-    }
-    style.spacing.item_spacing = egui::vec2(12.0, 12.0);
-    style.spacing.button_padding = egui::vec2(16.0, 10.0);
-    style
-        .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(18.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(18.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
-}
-
-fn configure_ui(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for path in [
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
-        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
-        "C:\\Windows\\Fonts\\meiryo.ttc",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("japanese".into(), egui::FontData::from_owned(bytes));
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .push("japanese".into());
-            break;
-        }
-    }
-    ctx.set_fonts(fonts);
-    let mut style = (*ctx.style()).clone();
-    configure_style(&mut style);
-    ctx.set_style(style);
-}
-
-fn status_text(ui: &mut egui::Ui, text: &str) {
-    let galley = ui.fonts(|fonts| {
-        fonts.layout(
-            text.to_owned(),
-            egui::FontId::proportional(56.0),
-            egui::Color32::WHITE,
-            ui.available_width(),
-        )
-    });
-    let (rect, _) =
-        ui.allocate_exact_size(galley.size() + egui::vec2(1.0, 0.0), egui::Sense::hover());
-    // egui's built-in font has no bold variant; offset a second pass for heavier glyphs.
-    ui.painter()
-        .galley(rect.min, galley.clone(), egui::Color32::WHITE);
-    ui.painter().galley(
-        rect.min + egui::vec2(1.0, 0.0),
-        galley,
-        egui::Color32::WHITE,
-    );
-}
+use ui::{configure_style, configure_ui, status_chip, status_text, MonitorStatus};
 
 struct App {
     network: Network,
@@ -101,6 +20,7 @@ struct App {
     caps: Option<protocol::Caps>,
     texture: Option<egui::TextureHandle>,
     status: String,
+    monitor_status: Option<MonitorStatus>,
     error: Option<String>,
     update_notice: Option<String>,
     fullscreen: bool,
@@ -118,18 +38,10 @@ impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
         network: Network,
+        config: Config,
         startup_error: Option<String>,
     ) -> Self {
-        configure_ui(&cc.egui_ctx);
-        let (config, config_error) = match Config::load() {
-            Ok(config) => (config, None),
-            Err(error) => (Config::default(), Some(error)),
-        };
-        let error = match (startup_error, config_error) {
-            (Some(first), Some(second)) => Some(format!("{first}; {second}")),
-            (Some(error), None) | (None, Some(error)) => Some(error),
-            (None, None) => None,
-        };
+        configure_ui(&cc.egui_ctx, config.font_size);
         let (save, rx) = mpsc::channel::<Config>();
         let (err_tx, save_errors) = mpsc::channel();
         let (update_tx, updates) = mpsc::channel();
@@ -153,7 +65,8 @@ impl App {
             caps: None,
             texture: None,
             status: "接続待ち".into(),
-            error,
+            monitor_status: None,
+            error: startup_error,
             update_notice: None,
             fullscreen: true,
             frame_time: None,
@@ -214,25 +127,14 @@ impl App {
                     }
                 }
                 self.frame_time = Some(now);
-                let state = match frame.charging {
-                    1 => "充電中",
-                    2 => "満充電",
-                    _ => "放電中",
-                };
-                self.status = format!(
-                    "{:.1} FPS | v{} | 電池 {}% ({}) | {}℃ | Wi-Fi {}/4{}",
-                    self.fps,
-                    protocol::display_version(frame.version),
-                    frame.battery,
-                    state,
-                    frame.temperature,
-                    frame.wifi,
-                    if frame.update {
-                        " | [新バージョンあり]"
-                    } else {
-                        ""
-                    }
-                );
+                self.monitor_status = Some(MonitorStatus {
+                    battery: frame.battery,
+                    charging: frame.charging,
+                    temperature: frame.temperature,
+                    wifi: frame.wifi,
+                    version: frame.version,
+                    update: frame.update,
+                });
             }
             Err(e) => self.error = Some(format!("JPEGデコード失敗: {e}")),
         }
@@ -263,7 +165,66 @@ impl App {
                                 .id_source("status-scroll")
                                 .max_height((screen.height() - 48.0).max(0.0))
                                 .show(ui, |ui| {
-                                    status_text(ui, &self.status);
+                                    if let Some(status) = &self.monitor_status {
+                                        ui.horizontal_wrapped(|ui| {
+                                            let blue = egui::Color32::from_rgb(117, 190, 255);
+                                            let green = egui::Color32::from_rgb(137, 209, 133);
+                                            let charging = match status.charging {
+                                                1 => "充電中",
+                                                2 => "満充電",
+                                                _ => "放電中",
+                                            };
+                                            status_chip(
+                                                ui,
+                                                "電池",
+                                                &format!("{}%  {charging}", status.battery),
+                                                self.config.font_size,
+                                                green,
+                                            );
+                                            status_chip(
+                                                ui,
+                                                "温度",
+                                                &format!("{} ℃", status.temperature),
+                                                self.config.font_size,
+                                                blue,
+                                            );
+                                            status_chip(
+                                                ui,
+                                                "Wi-Fi",
+                                                &format!("{} / 4", status.wifi),
+                                                self.config.font_size,
+                                                blue,
+                                            );
+                                            status_chip(
+                                                ui,
+                                                "映像",
+                                                &format!("{:.1} FPS", self.fps),
+                                                self.config.font_size,
+                                                blue,
+                                            );
+                                            status_chip(
+                                                ui,
+                                                "カメラ",
+                                                &format!(
+                                                    "v{}",
+                                                    protocol::display_version(status.version)
+                                                ),
+                                                self.config.font_size,
+                                                blue,
+                                            );
+                                            if status.update {
+                                                status_chip(
+                                                    ui,
+                                                    "更新",
+                                                    "適用可能",
+                                                    self.config.font_size,
+                                                    egui::Color32::LIGHT_YELLOW,
+                                                );
+                                            }
+                                        });
+                                    } else {
+                                        status_text(ui, &self.status, self.config.font_size);
+                                    }
                                     if let Some(notice) = &self.update_notice {
                                         ui.label(
                                             egui::RichText::new(notice).color(egui::Color32::WHITE),
@@ -312,6 +273,7 @@ impl App {
                                 ui.separator();
                                 egui::ScrollArea::vertical()
                                     .id_source("settings-scroll")
+                                    .auto_shrink([false, false])
                                     .max_height((screen.height() - 85.0).max(0.0))
                                     .show(ui, |ui| {
                                         ui.add_space(8.0);
@@ -323,7 +285,8 @@ impl App {
                                                     (ui.available_width() * 0.6).min(360.0);
                                                 ui.heading("アプリ");
                                                 ui.label(format!(
-                                                    "Linux バージョン {}",
+                                                    "{} バージョン {}",
+                                                    if cfg!(windows) { "Windows" } else { "Linux" },
                                                     update::version_label()
                                                 ));
                                                 #[cfg(unix)]
@@ -348,6 +311,35 @@ impl App {
                                                         error,
                                                     );
                                                 }
+                                                ui.separator();
+                                                ui.heading("表示");
+                                                ui.label("画面の文字サイズ");
+                                                ui.add(
+                                                    egui::Slider::new(
+                                                        &mut self.config.font_size,
+                                                        24.0..=80.0,
+                                                    )
+                                                    .suffix(" pt"),
+                                                );
+                                                ui.separator();
+                                                ui.heading("接続");
+                                                ui.label("自動検出 UDPポート");
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut self.config.discovery_port,
+                                                    )
+                                                    .clamp_range(1..=65535),
+                                                );
+                                                ui.label("映像 TCPポート");
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut self.config.stream_port,
+                                                    )
+                                                    .clamp_range(1..=65535),
+                                                );
+                                                ui.label(
+                                                    "ポート変更はアプリの再起動後に反映されます。",
+                                                );
                                                 ui.separator();
                                                 ui.heading("カメラ");
                                                 if let Some(caps) = &self.caps {
@@ -448,6 +440,8 @@ impl eframe::App for App {
                 Event::Disconnected(reason) => {
                     self.caps = None;
                     self.frame_time = None;
+                    self.monitor_status = None;
+                    self.texture = None;
                     self.status = reason;
                 }
             }
@@ -524,6 +518,11 @@ impl eframe::App for App {
         }
         self.show_overlays(ctx);
         if self.config != before {
+            if self.config.font_size != before.font_size {
+                let mut style = (*ctx.style()).clone();
+                configure_style(&mut style, self.config.font_size);
+                ctx.set_style(style);
+            }
             if self.caps.is_some() {
                 let old = before.commands();
                 for (previous, current) in old.iter().zip(self.config.commands()) {
@@ -556,11 +555,27 @@ fn main() -> eframe::Result<()> {
         println!("{}", update::version_label());
         return Ok(());
     }
-    let network = match net::start() {
+    let (config, config_error) = match Config::load() {
+        Ok(config) => (config, None),
+        Err(error) => (Config::default(), Some(error)),
+    };
+    let mut startup_error = match (startup_error, config_error) {
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+        (Some(error), None) | (None, Some(error)) => Some(error),
+        (None, None) => None,
+    };
+    let network = match net::start(config.discovery_port, config.stream_port) {
         Ok(network) => network,
         Err(e) => {
-            eprintln!("ネットワークの初期化に失敗しました: {e}");
-            std::process::exit(1);
+            let error = format!(
+                "ネットワークの初期化に失敗しました: {e}。ポートを変更して再起動してください"
+            );
+            eprintln!("{error}");
+            startup_error = Some(match startup_error {
+                Some(previous) => format!("{previous}; {error}"),
+                None => error,
+            });
+            net::offline()
         }
     };
     let options = eframe::NativeOptions {
@@ -570,7 +585,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Intercom Monitor",
         options,
-        Box::new(|cc| Box::new(App::new(cc, network, startup_error))),
+        Box::new(|cc| Box::new(App::new(cc, network, config, startup_error))),
     )
 }
 
@@ -583,7 +598,7 @@ mod tests {
     fn status_and_fullscreen_settings_are_usable() {
         for size in [egui::vec2(1920.0, 1080.0), egui::vec2(800.0, 600.0)] {
             let ctx = egui::Context::default();
-            configure_ui(&ctx);
+            configure_ui(&ctx, 56.0);
             let texture = ctx.load_texture(
                 "test-camera",
                 egui::ColorImage::new([640, 480], egui::Color32::GREEN),
@@ -608,6 +623,7 @@ mod tests {
                 }),
                 texture: Some(texture),
                 status: "2.0 FPS | v1.8 | 電池 100% (充電中) | 35℃ | Wi-Fi 4/4".into(),
+                monitor_status: None,
                 error: None,
                 update_notice: None,
                 fullscreen: true,
@@ -730,11 +746,13 @@ mod tests {
                 .events
                 .push(egui::Event::PointerMoved(screen.center()));
             let _ = ctx.run(move_pointer, |ctx| app.show_overlays(ctx));
-            let mut scroll = input();
-            scroll
-                .events
-                .push(egui::Event::Scroll(egui::vec2(0.0, -1000.0)));
-            let _ = ctx.run(scroll, |ctx| app.show_overlays(ctx));
+            for _ in 0..4 {
+                let mut scroll = input();
+                scroll
+                    .events
+                    .push(egui::Event::Scroll(egui::vec2(0.0, -2000.0)));
+                let _ = ctx.run(scroll, |ctx| app.show_overlays(ctx));
+            }
             let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
             assert!(
                 find_text(&output.shapes, "縦位置").is_some(),
@@ -751,6 +769,38 @@ mod tests {
             let close = find_text(&output.shapes, "閉じる").expect("visible close button");
             click(&ctx, &mut app, close);
             assert!(!app.settings_open);
+            app.monitor_status = Some(MonitorStatus {
+                battery: 84,
+                charging: 1,
+                temperature: 31,
+                wifi: 3,
+                version: 1009,
+                update: true,
+            });
+            let _ = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            for label in ["電池", "84%  充電中", "31 ℃", "3 / 4", "v1.9", "適用可能"] {
+                assert!(
+                    find_text(&output.shapes, label).is_some(),
+                    "missing status chip: {label}"
+                );
+            }
+            app.config.font_size = 32.0;
+            let output = ctx.run(input(), |ctx| app.show_overlays(ctx));
+            let battery = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "84%  充電中" => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                battery.galley.job.sections[0].format.font_id.size,
+                32.0 * 0.55
+            );
         }
     }
 }

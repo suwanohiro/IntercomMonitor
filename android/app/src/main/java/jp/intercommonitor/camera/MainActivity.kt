@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -35,6 +36,11 @@ class MainActivity : Activity() {
     private lateinit var permissionStatus: TextView
     private lateinit var updateStatus: TextView
     private lateinit var checkUpdate: Button
+    private lateinit var homePage: ScrollView
+    private lateinit var settingsPage: ScrollView
+    private lateinit var homeTab: Button
+    private lateinit var settingsTab: Button
+    private var selectedTab = 0
     private val handler = Handler(Looper.getMainLooper())
     private val refreshStatus = object : Runnable {
         override fun run() {
@@ -137,7 +143,7 @@ class MainActivity : Activity() {
         }
 
         val address = EditText(this).apply {
-            hint = "例: 192.168.1.10"
+            hint = "例: 192.168.1.10, 192.168.1.11"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
             textSize = 16f
@@ -148,14 +154,35 @@ class MainActivity : Activity() {
             minHeight = dp(52)
             setText(getSharedPreferences("network", MODE_PRIVATE).getString("monitor_address", ""))
         }
+        fun portInput(key: String, default: Int) = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            textSize = 16f
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+            background = rounded(INPUT, 8, BORDER)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minHeight = dp(52)
+            setText(getSharedPreferences("network", MODE_PRIVATE).getInt(key, default).toString())
+        }
+        val discoveryPort = portInput("discovery_port", DEFAULT_DISCOVERY_PORT)
+        val streamPort = portInput("stream_port", DEFAULT_STREAM_PORT)
         val saveAddress = action("接続先を設定") {
             val value = address.text.toString().trim()
-            if (value.isNotEmpty() && parseMonitorAddress(value) == null) {
-                address.error = "LinuxのIPv4アドレスを入力してください"
+            val discovery = parsePort(discoveryPort.text.toString())
+            val stream = parsePort(streamPort.text.toString())
+            val addresses = parseMonitorAddresses(value)
+            address.error = if (addresses == null) "IPv4アドレスをカンマ区切りで入力してください" else null
+            discoveryPort.error = if (discovery == null) "1〜65535を入力してください" else null
+            streamPort.error = if (stream == null) "1〜65535を入力してください" else null
+            if (addresses == null || discovery == null || stream == null) {
+                Toast.makeText(this, "接続設定を確認してください", Toast.LENGTH_SHORT).show()
             } else {
                 getSharedPreferences("network", MODE_PRIVATE).edit()
-                    .putString("monitor_address", value).apply()
-                address.error = null
+                    .putString("monitor_address", value)
+                    .putInt("discovery_port", discovery)
+                    .putInt("stream_port", stream)
+                    .apply()
                 if (CameraStreamService.active) {
                     startService(Intent(this, CameraStreamService::class.java)
                         .setAction(CameraStreamService.ACTION_RECONNECT))
@@ -190,15 +217,21 @@ class MainActivity : Activity() {
             addSpaced(label("INTERCOM MONITOR", 12f, ACCENT, true))
             addSpaced(label("カメラ", 24f, TEXT, true), 2)
         })
-        val scroll = ScrollView(this).apply {
+        fun page() = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
             setPadding(dp(16), dp(16), dp(16), dp(24))
         }
-        root.addView(scroll, LinearLayout.LayoutParams(
+        homePage = page()
+        settingsPage = page()
+        val pages = FrameLayout(this).apply {
+            addView(homePage)
+            addView(settingsPage)
+        }
+        root.addView(pages, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
-        scroll.addView(column().apply {
+        homePage.addView(column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
             addSpaced(card("稼働状況", "カメラとLinuxへの接続状態") {
                 addSpaced(label("カメラ", 13f, ACCENT, true), 18)
@@ -207,17 +240,34 @@ class MainActivity : Activity() {
                 addSpaced(networkStatus, 4)
                 addSpaced(permissionStatus, 12)
             })
-            addSpaced(card("接続先", "空欄の場合はLinuxを自動検出します") {
-                addSpaced(label("LinuxのIPv4アドレス", 14f, TEXT, true), 18)
+        })
+        settingsPage.addView(column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addSpaced(card("接続先", "空欄の場合は視聴端末を自動検出します") {
+                addSpaced(label("視聴端末のIPv4アドレス（複数はカンマ区切り）", 14f, TEXT, true), 18)
                 addSpaced(address, 8)
+                addSpaced(label("自動検出 UDPポート", 14f, TEXT, true), 16)
+                addSpaced(discoveryPort, 8)
+                addSpaced(label("映像 TCPポート", 14f, TEXT, true), 16)
+                addSpaced(streamPort, 8)
                 addSpaced(saveAddress, 12)
-            }, 16)
+            })
             addSpaced(card("ソフトウェア更新", "Android バージョン $version") {
                 addSpaced(updateStatus, 18)
                 addSpaced(checkUpdate, 16)
                 addSpaced(update, 10)
             }, 16)
         })
+        homeTab = action("ホーム") { selectTab(0) }
+        settingsTab = action("設定") { selectTab(1) }
+        root.addSpaced(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(HEADER)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            addView(homeTab, LinearLayout.LayoutParams(0, dp(52), 1f))
+            addView(settingsTab, LinearLayout.LayoutParams(0, dp(52), 1f))
+        })
+        selectTab(savedInstanceState?.getInt("selected_tab") ?: 0)
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
 
@@ -226,6 +276,21 @@ class MainActivity : Activity() {
         } else {
             startCamera()
         }
+    }
+
+    private fun selectTab(tab: Int) {
+        selectedTab = tab
+        homePage.visibility = if (tab == 0) View.VISIBLE else View.GONE
+        settingsPage.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        homeTab.isSelected = tab == 0
+        settingsTab.isSelected = tab == 1
+        homeTab.alpha = if (tab == 0) 1f else 0.65f
+        settingsTab.alpha = if (tab == 1) 1f else 0.65f
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("selected_tab", selectedTab)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {

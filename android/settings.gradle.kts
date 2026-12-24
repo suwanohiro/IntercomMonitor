@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "IntercomCamera"
-include(":app")
+include(":app", ":viewer")

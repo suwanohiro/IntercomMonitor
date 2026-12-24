@@ -44,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb-shape0-dev libxcb-xfixes0-dev desktop-file-utils xvfb xauth fonts-ipafont-gothic
       - run: cargo test --locked
@@ -122,6 +123,37 @@ jobs:
         run: |
           gh release upload "$TAG" intercom-monitor-linux intercom-monitor-deb-linux "intercom-monitor_${INTERCOM_VERSION}_amd64.deb" --clobber
 
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      INTERCOM_VERSION: ${{ needs.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Verify and stage Windows binary
+        shell: pwsh
+        run: |
+          $version = & target\release\intercom-monitor.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne $env:INTERCOM_VERSION) { throw "Windows version check failed" }
+          Copy-Item target\release\intercom-monitor.exe intercom-monitor-windows.exe
+      - name: Upload Windows build artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ needs.version.outputs.number }}
+          path: intercom-monitor-windows.exe
+          if-no-files-found: error
+      - name: Upload Windows release asset
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload $env:TAG intercom-monitor-windows.exe --clobber
+
   android:
     needs: version
     runs-on: ubuntu-22.04
@@ -158,13 +190,19 @@ jobs:
           INTERCOM_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           INTERCOM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           INTERCOM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease :viewer:testReleaseUnitTest :viewer:assembleRelease
+      - name: Stage Android APKs
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk intercom-camera.apk
+          cp android/viewer/build/outputs/apk/release/viewer-release.apk intercom-viewer.apk
       - name: Upload Android build artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: android-${{ needs.version.outputs.number }}
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: |
+            intercom-camera.apk
+            intercom-viewer.apk
           if-no-files-found: error
       - name: Upload Android APK
         if: github.event_name == 'release'
@@ -172,5 +210,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk intercom-camera.apk
-          gh release upload "$TAG" intercom-camera.apk --clobber
+          gh release upload "$TAG" intercom-camera.apk intercom-viewer.apk --clobber

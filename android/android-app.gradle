@@ -1,0 +1,40 @@
+def releaseVersion = providers.environmentVariable("INTERCOM_VERSION").getOrElse("1.2")
+def parts = releaseVersion =~ /^([1-9][0-9]?)\.(0|[1-9][0-9]{0,2})$/
+if (!parts.matches()) {
+    throw new GradleException("INTERCOM_VERSION must use the format 1.2")
+}
+def releaseCode = parts[0][1].toInteger() * 1000 + parts[0][2].toInteger()
+if (releaseCode > 65535) {
+    throw new GradleException("INTERCOM_VERSION exceeds the 16-bit version code limit")
+}
+
+android {
+    compileSdk 35
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    defaultConfig {
+        minSdk 28
+        targetSdk 35
+        versionCode releaseCode
+        versionName releaseVersion
+    }
+    def storePath = System.getenv("INTERCOM_KEYSTORE")
+    if (storePath != null && !storePath.isBlank()) {
+        signingConfigs {
+            releaseKey {
+                storeFile file(storePath)
+                storePassword System.getenv("INTERCOM_STORE_PASSWORD")
+                keyAlias System.getenv("INTERCOM_KEY_ALIAS")
+                keyPassword System.getenv("INTERCOM_KEY_PASSWORD")
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.releaseKey
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.15.0"
+    testImplementation "junit:junit:4.13.2"
+}

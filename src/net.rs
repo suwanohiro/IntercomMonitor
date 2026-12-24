@@ -22,9 +22,9 @@ pub struct Network {
     pub commands: Sender<String>,
 }
 
-pub fn start() -> io::Result<Network> {
-    let udp = UdpSocket::bind("0.0.0.0:50000")?;
-    let tcp = TcpListener::bind("0.0.0.0:50001")?;
+pub fn start(discovery_port: u16, stream_port: u16) -> io::Result<Network> {
+    let udp = UdpSocket::bind(("0.0.0.0", discovery_port))?;
+    let tcp = TcpListener::bind(("0.0.0.0", stream_port))?;
     let (events_tx, events) = mpsc::channel();
     let frames = Arc::new(Mutex::new(None));
     let frames_tx = frames.clone();
@@ -35,7 +35,9 @@ pub fn start() -> io::Result<Network> {
         loop {
             match udp.recv_from(&mut buffer) {
                 Ok((len, peer)) if &buffer[..len] == b"INTERCOM_HELLO" => {
-                    if let Err(e) = udp.send_to(b"INTERCOM_ACK 50001", peer) {
+                    if let Err(e) =
+                        udp.send_to(format!("INTERCOM_ACK {stream_port}").as_bytes(), peer)
+                    {
                         let _ = udp_events.send(Event::Disconnected(format!("UDP: {e}")));
                     }
                 }
@@ -68,6 +70,16 @@ pub fn start() -> io::Result<Network> {
         frames,
         commands,
     })
+}
+
+pub fn offline() -> Network {
+    let (_, events) = mpsc::channel();
+    let (commands, _) = mpsc::channel();
+    Network {
+        events,
+        frames: Arc::new(Mutex::new(None)),
+        commands,
+    }
 }
 
 fn serve(
@@ -122,8 +134,33 @@ mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
-        net::TcpStream,
+        net::{TcpStream, UdpSocket},
     };
+
+    #[test]
+    fn discovery_advertises_configured_stream_port() {
+        let udp_reservation = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = udp_reservation.local_addr().unwrap().port();
+        let tcp_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tcp_reservation.local_addr().unwrap().port();
+        drop(udp_reservation);
+        drop(tcp_reservation);
+        let _network = start(udp_port, tcp_port).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client
+            .send_to(b"INTERCOM_HELLO", ("127.0.0.1", udp_port))
+            .unwrap();
+        let mut reply = [0; 128];
+        let (size, _) = client.recv_from(&mut reply).unwrap();
+        assert_eq!(
+            &reply[..size],
+            format!("INTERCOM_ACK {tcp_port}").as_bytes()
+        );
+        TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+    }
 
     #[test]
     fn handshake_commands_and_frames_round_trip() {
